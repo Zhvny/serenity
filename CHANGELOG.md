@@ -19,6 +19,7 @@ Format berdasarkan [Keep a Changelog](https://keepachangelog.com/en/1.0.0/):
 - Memperbarui `@hono/node-server` ke `2.1.11`; `npm audit` backend dan frontend bersih.
 
 ### Changed
+- Stage 2 menambahkan API admin untuk master bahan, adjustment stok, dan resep produk dengan audit log.
 - Migration `032` menambahkan master bahan, resep, reservasi, mutasi stok, pengeluaran, dan ledger akuntansi; produk sample dengan resep lengkap dipulihkan untuk pemesanan.
 - Nomor rekening transfer aktif menjadi `7615572110`, a.n. Fransiskus Xaverius Kevin.
 - Nomor antrean diterbitkan hanya setelah pembayaran penuh berhasil diverifikasi; data order lama dipertahankan.

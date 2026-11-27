@@ -3,6 +3,7 @@ import { z } from "zod";
 import { zValidator } from "@hono/zod-validator";
 import type { Pool } from "pg";
 import { productRepo } from "../repos/products.js";
+import { inventoryRepo } from "../repos/inventory.js";
 import { createSession, destroySession, isLocked, recordLogin, sessionUser, verifyPassword } from "../services/adminAuth.js";
 import { markPaid, settleParent } from "../services/orders.js";
 
@@ -30,6 +31,33 @@ const updateSchema = z.object({
   description: z.string().max(2000).nullish(),
   name_en: z.string().max(200).nullish(),
   description_en: z.string().max(2000).nullish(),
+});
+const ingredientSchema = z.object({
+  id: z.string().min(1).max(50),
+  name: z.string().min(1).max(100),
+  unit: z.enum(["gram", "ml", "pcs"]),
+  min_threshold: z.number().finite().min(0).max(1_000_000_000),
+  cost_per_unit: z.number().finite().min(0).max(1_000_000_000),
+});
+const ingredientUpdateSchema = ingredientSchema.omit({ id: true });
+const stockAdjustSchema = z.object({
+  qty_add: z.number().finite().min(-1_000_000_000).max(1_000_000_000).refine((value) => value !== 0, "qty_add tidak boleh nol"),
+  cost_per_unit: z.number().finite().min(0).max(1_000_000_000),
+  notes: z.string().min(1).max(500),
+});
+const recipeSchema = z.object({
+  items: z.array(z.object({
+    ingredient_id: z.string().min(1).max(50),
+    quantity_required: z.number().finite().positive().max(1_000_000_000),
+  })).max(100),
+}).superRefine((body, ctx) => {
+  const ids = new Set<string>();
+  body.items.forEach((item, index) => {
+    if (ids.has(item.ingredient_id)) {
+      ctx.addIssue({ code: "custom", path: ["items", index, "ingredient_id"], message: "Bahan duplikat" });
+    }
+    ids.add(item.ingredient_id);
+  });
 });
 
 export function loginRoute(pool: Pool): Hono {
@@ -65,6 +93,7 @@ type AdminVars = { adminUser: string };
 export function adminRoutes(pool: Pool): Hono<{ Variables: AdminVars }> {
   const r = new Hono<{ Variables: AdminVars }>();
   const repo = productRepo(pool);
+  const inventory = inventoryRepo(pool);
 
   r.use("*", async (c, next) => {
     const user = await sessionUser(pool, c.req.header("cookie"));
@@ -112,6 +141,62 @@ export function adminRoutes(pool: Pool): Hono<{ Variables: AdminVars }> {
     if (!ok) return c.json({ status: "error", code: "PRODUCT_NOT_FOUND", message: "Produk tidak ditemukan" }, 404);
     await pool.query(`INSERT INTO audit_logs (actor, action, detail) VALUES ($1, $2, $3)`, [c.get("adminUser"), "update_product", JSON.stringify({ id })]);
     return c.json({ status: "success", data: { id } });
+  });
+
+  r.get("/ingredients", async (c) => {
+    return c.json({ status: "success", data: await inventory.listIngredients() });
+  });
+
+  r.post("/ingredients", zValidator("json", ingredientSchema, (result, c) => {
+    if (!result.success) return c.json({ status: "error", code: "VALIDATION_ERROR", message: "Input tidak valid" }, 400);
+  }), async (c) => {
+    const body = c.req.valid("json");
+    const created = await inventory.createIngredient(body);
+    await pool.query(`INSERT INTO audit_logs (actor, action, detail) VALUES ($1, $2, $3)`, [c.get("adminUser"), "create_ingredient", JSON.stringify({ id: created.id })]);
+    return c.json({ status: "success", data: created }, 201);
+  });
+
+  r.put("/ingredients/:id", zValidator("json", ingredientUpdateSchema, (result, c) => {
+    if (!result.success) return c.json({ status: "error", code: "VALIDATION_ERROR", message: "Input tidak valid" }, 400);
+  }), async (c) => {
+    const id = c.req.param("id");
+    const updated = await inventory.updateIngredient(id, c.req.valid("json"));
+    if (updated === null) return c.json({ status: "error", code: "INGREDIENT_NOT_FOUND", message: "Bahan tidak ditemukan" }, 404);
+    await pool.query(`INSERT INTO audit_logs (actor, action, detail) VALUES ($1, $2, $3)`, [c.get("adminUser"), "update_ingredient", JSON.stringify({ id })]);
+    return c.json({ status: "success", data: updated });
+  });
+
+  r.post("/ingredients/:id/adjust", zValidator("json", stockAdjustSchema, (result, c) => {
+    if (!result.success) return c.json({ status: "error", code: "VALIDATION_ERROR", message: "Input tidak valid" }, 400);
+  }), async (c) => {
+    const id = c.req.param("id");
+    const updated = await inventory.adjustStock(id, c.req.valid("json"), c.get("adminUser"));
+    if (updated.kind === "not_found") return c.json({ status: "error", code: "INGREDIENT_NOT_FOUND", message: "Bahan tidak ditemukan" }, 404);
+    if (updated.kind === "insufficient_stock") return c.json({ status: "error", code: "INSUFFICIENT_STOCK", message: "Stok tidak boleh negatif" }, 409);
+    await pool.query(`INSERT INTO audit_logs (actor, action, detail) VALUES ($1, $2, $3)`, [c.get("adminUser"), "adjust_stock", JSON.stringify({ id, qty_add: c.req.valid("json").qty_add })]);
+    return c.json({ status: "success", data: updated.data });
+  });
+
+  r.get("/products/:id/recipe", async (c) => {
+    const id = c.req.param("id");
+    const product = await pool.query("SELECT 1 FROM products WHERE id = $1", [id]);
+    if ((product.rowCount ?? 0) === 0) return c.json({ status: "error", code: "PRODUCT_NOT_FOUND", message: "Produk tidak ditemukan" }, 404);
+    return c.json({ status: "success", data: await inventory.getRecipe(id) });
+  });
+
+  r.put("/products/:id/recipe", zValidator("json", recipeSchema, (result, c) => {
+    if (!result.success) return c.json({ status: "error", code: "VALIDATION_ERROR", message: "Input tidak valid" }, 400);
+  }), async (c) => {
+    const id = c.req.param("id");
+    const body = c.req.valid("json");
+    const product = await pool.query("SELECT 1 FROM products WHERE id = $1", [id]);
+    if ((product.rowCount ?? 0) === 0) return c.json({ status: "error", code: "PRODUCT_NOT_FOUND", message: "Produk tidak ditemukan" }, 404);
+    const ingredientIds = body.items.map((item) => item.ingredient_id);
+    const existing = ingredientIds.length === 0 ? 0 : (await pool.query<{ id: string }>("SELECT id FROM ingredients WHERE id = ANY($1::varchar[])", [ingredientIds])).rows.length;
+    if (existing !== ingredientIds.length) return c.json({ status: "error", code: "INGREDIENT_NOT_FOUND", message: "Bahan tidak ditemukan" }, 404);
+    const recipe = await inventory.replaceRecipe(id, body.items);
+    await pool.query(`INSERT INTO audit_logs (actor, action, detail) VALUES ($1, $2, $3)`, [c.get("adminUser"), "replace_recipe", JSON.stringify({ product_id: id, item_count: body.items.length })]);
+    return c.json({ status: "success", data: recipe });
   });
 
   // Daftar order untuk konfirmasi (default: pending_payment). PII tulis-saja:
