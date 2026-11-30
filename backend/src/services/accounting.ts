@@ -13,7 +13,7 @@ export async function recordPaidOrder(client: PoolClient, orderId: string): Prom
   await client.query(
     `INSERT INTO accounting_entries (entry_date, type, amount, ref_type, ref_id, description)
      SELECT COALESCE(paid_at::date, CURRENT_DATE), 'revenue', total_amount, 'order', id, 'Pendapatan order lunas'
-     FROM orders WHERE id = $1
+     FROM orders WHERE id = $1 AND parent_code IS NULL
      ON CONFLICT (type, ref_type, ref_id) DO NOTHING`,
     [orderId],
   );

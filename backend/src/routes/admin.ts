@@ -76,7 +76,7 @@ const expenseSchema = z.object({
   amount: z.number().int().finite().positive().max(9_999_999_999),
   vendor: z.string().trim().min(1).max(100),
   description: z.string().trim().min(1).max(500),
-  evidence_url: z.string().max(500).refine((value) => /^(https:\/\/|\/)/.test(value), "URL bukti tidak valid"),
+  evidence_url: z.string().max(500).refine((value) => /^https:\/\/|^\/(?!\/)/.test(value), "URL bukti tidak valid"),
 });
 const voidExpenseSchema = z.object({ reason: z.string().trim().min(3).max(500) });
 
@@ -383,12 +383,10 @@ export function adminRoutes(pool: Pool): Hono<{ Variables: AdminVars }> {
     if ((exists.rowCount ?? 0) === 0) {
       return c.json({ status: "error", code: "ORDER_NOT_FOUND", message: "Order tidak ditemukan" }, 404);
     }
-    const order = await markPaid(pool, code, paidAmount);
+    const order = await markPaid(pool, code, paidAmount, c.get("adminUser"));
     const changed = order !== null;
     // Audit hanya saat transisi nyata terjadi (double-click -> satu catat).
-    if (changed) {
-      await pool.query(`INSERT INTO audit_logs (actor, action, detail) VALUES ($1, $2, $3)`, [c.get("adminUser"), "mark_paid", JSON.stringify({ unique_code: code, paid_amount: paidAmount })]);
-    }
+    // Ledger + audit dibuat dalam transaksi payment yang sama.
     return c.json({ status: "success", data: { paid: order?.status === "paid", changed, status: order?.status ?? null } });
   });
 
@@ -531,14 +529,14 @@ export function adminRoutes(pool: Pool): Hono<{ Variables: AdminVars }> {
   // Lunaskan parent underpaid secara manual: syarat anak lunas menutup sisa.
   r.post("/orders/:code/settle-parent", async (c) => {
     const code = c.req.param("code");
-    const result = await settleParent(pool, code);
+    const result = await settleParent(pool, code, c.get("adminUser"));
     if (result === "not_found") {
       return c.json({ status: "error", code: "ORDER_NOT_FOUND", message: "Order tidak ditemukan" }, 404);
     }
     if (result === "invalid" || result === "insufficient") {
       return c.json({ status: "error", code: "INVALID_SETTLE", message: result === "insufficient" ? "Anak lunas belum menutup sisa" : "Hanya order underpaid yang bisa dilunaskan" }, 409);
     }
-    await pool.query(`INSERT INTO audit_logs (actor, action, detail) VALUES ($1, $2, $3)`, [c.get("adminUser"), "settle_parent", JSON.stringify({ unique_code: code })]);
+    // Ledger + audit dibuat dalam transaksi settlement yang sama.
     return c.json({ status: "success", data: { status: "paid" } });
   });
 

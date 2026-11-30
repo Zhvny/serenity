@@ -17,6 +17,7 @@ Format berdasarkan [Keep a Changelog](https://keepachangelog.com/en/1.0.0/):
 
 ### Security
 - Memperbarui `@hono/node-server` ke `2.1.11`; `npm audit` backend dan frontend bersih.
+- Stage 3 memperbaiki double-count revenue parent/top-up, mengatomikkan audit payment dengan ledger, dan memperketat evidence URL ke HTTPS/path lokal; temuan legacy dicatat di `docs/security-stage-3-accounting-review.md`.
 
 ### Changed
 - Stage 3 frontend menambahkan tab Admin Keuangan: input pengeluaran, void audit, ringkasan laba-rugi/BEP, dan ekspor CSV.

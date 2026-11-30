@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { createApp } from "../src/app.js";
 import { createPool } from "../src/db/pool.js";
 import { closeRedis } from "../src/db/redis.js";
-import { markPaid, listMine, expireStale } from "../src/services/orders.js";
+import { markPaid, listMine, expireStale, settleParent } from "../src/services/orders.js";
 
 // DB-backed (serenity): order dipersistensi; test memakai Postgres riil + seed samp_001.
 const pool = createPool();
@@ -20,9 +20,11 @@ async function seedStatusOrder(): Promise<string> {
 
 after(async () => {
   for (const id of createdOrders) {
+    await pool.query("DELETE FROM accounting_entries WHERE ref_type = 'order' AND ref_id = $1", [id]);
+    await pool.query("DELETE FROM audit_logs WHERE order_id = $1", [id]);
     await pool.query("DELETE FROM order_items WHERE order_id = $1", [id]);
-    await pool.query("DELETE FROM orders WHERE id = $1", [id]);
   }
+  await pool.query("DELETE FROM orders WHERE id = ANY($1::varchar[])", [createdOrders]);
   await pool.end();
   await closeRedis();
 });
@@ -210,6 +212,21 @@ describe("orders underpaid service", () => {
     const [a, b] = await Promise.all([markPaid(pool, code, 30000), markPaid(pool, code, 50000)]);
     const won = [a, b].filter((o) => o !== null);
     assert.equal(won.length, 1);
+  });
+  it("top-up child tidak menggandakan revenue parent dan payment audit atomik", async () => {
+    const parent = await seedOrder(100000);
+    await markPaid(pool, parent.code, 50000, "accounting-test");
+    const childId = `T-${randomUUID().slice(0, 8)}`;
+    const childCode = `ORD-${randomUUID().replace(/-/g, "").toUpperCase().slice(0, 16)}`;
+    createdOrders.push(childId);
+    await pool.query("INSERT INTO orders (id, mode, total_amount, status, delivery_method, session_id, unique_code, parent_code) VALUES ($1, 'instant', 50000, 'pending_payment', 'pickup', $2, $3, $4)", [childId, sess, childCode, parent.code]);
+    await markPaid(pool, childCode, 50000, "accounting-test");
+    assert.equal((await pool.query("SELECT COALESCE(SUM(amount), 0) AS total FROM accounting_entries WHERE type = 'revenue' AND ref_type = 'order' AND ref_id IN ($1, $2)", [parent.id, childId])).rows[0]?.total, "0");
+    assert.equal((await pool.query("SELECT COUNT(*) AS n FROM audit_logs WHERE order_id = $1 AND actor = 'accounting-test'", [parent.id])).rows[0]?.n, "1");
+    assert.equal(await settleParent(pool, parent.code, "accounting-test"), "paid");
+    assert.equal((await pool.query("SELECT COUNT(*) AS n FROM audit_logs WHERE order_id = $1 AND actor = 'accounting-test'", [parent.id])).rows[0]?.n, "2");
+    assert.equal((await pool.query("SELECT COALESCE(SUM(amount), 0) AS total FROM accounting_entries WHERE type = 'revenue' AND ref_type = 'order' AND ref_id IN ($1, $2)", [parent.id, childId])).rows[0]?.total, "100000.00");
+    assert.equal((await pool.query("SELECT COUNT(*) AS n FROM accounting_entries WHERE type = 'revenue' AND ref_id = $1", [parent.id])).rows[0]?.n, "1");
   });
   it("listMine sertakan ringkas item (nama produk)", async () => {
     const { id } = await seedOrder(90000);

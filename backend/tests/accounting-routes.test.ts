@@ -42,6 +42,8 @@ describe("accounting admin routes", () => {
     assert.equal(unauth.status, 401);
     const invalid = await app.request("/api/v1/admin/expenses", { method: "POST", headers: { ...headers(), cookie: `admin_session=${session}; csrf_token=accounting-test-token` }, body: JSON.stringify({ expense_date: "2026-11-30", category: "other", amount: 10, vendor: "X", description: "X", evidence_url: "javascript:alert(1)" }) });
     assert.equal(invalid.status, 400);
+    const protocolRelative = await app.request("/api/v1/admin/expenses", { method: "POST", headers: { ...headers(), cookie: `admin_session=${session}; csrf_token=accounting-test-token` }, body: JSON.stringify({ expense_date: "2026-11-30", category: "other", amount: 10, vendor: "X", description: "X", evidence_url: "//evil.test/receipt" }) });
+    assert.equal(protocolRelative.status, 400);
   });
 
   it("creates, lists, summarizes, and voids an expense idempotently", async () => {

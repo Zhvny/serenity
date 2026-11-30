@@ -97,7 +97,7 @@ async function assignPaymentQueue(client: PoolClient, orderId: string, paidAt: D
   await client.query("UPDATE orders SET paid_at = $2, queue_date = $3, queue_no = $4 WHERE id = $1", [orderId, paidAt, queueDate, queueNo]);
 }
 
-export async function markPaid(pool: Pool, code: string, paidAmount: number): Promise<Order | null> {
+export async function markPaid(pool: Pool, code: string, paidAmount: number, actor = "system"): Promise<Order | null> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -110,6 +110,10 @@ export async function markPaid(pool: Pool, code: string, paidAmount: number): Pr
       await recordPaidOrder(client, row.id);
       await assignPaymentQueue(client, row.id, new Date());
     }
+    await client.query(
+      "INSERT INTO audit_logs (actor, action, order_id, detail) VALUES ($1, 'mark_paid', $2, $3)",
+      [actor, row.id, JSON.stringify({ unique_code: code, paid_amount: paidAmount })],
+    );
     await client.query("COMMIT");
     return getOrder(pool, row.id);
   } catch (e) {
@@ -119,7 +123,7 @@ export async function markPaid(pool: Pool, code: string, paidAmount: number): Pr
 }
 
 export type SettleResult = "paid" | "not_found" | "invalid" | "insufficient";
-export async function settleParent(pool: Pool, code: string): Promise<SettleResult> {
+export async function settleParent(pool: Pool, code: string, actor = "system"): Promise<SettleResult> {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -133,6 +137,10 @@ export async function settleParent(pool: Pool, code: string): Promise<SettleResu
     await consumeOrder(client, parent.id);
     await recordPaidOrder(client, parent.id);
     await assignPaymentQueue(client, parent.id, new Date());
+    await client.query(
+      "INSERT INTO audit_logs (actor, action, order_id, detail) VALUES ($1, 'settle_parent', $2, $3)",
+      [actor, parent.id, JSON.stringify({ unique_code: code })],
+    );
     await client.query("COMMIT");
     return "paid";
   } catch (e) {

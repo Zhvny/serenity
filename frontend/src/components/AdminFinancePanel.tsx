@@ -57,9 +57,10 @@ function dateLabel(value: string): string {
 }
 
 function safeEvidenceUrl(value: string): string | null {
+  if (value.startsWith("/") && !value.startsWith("//")) return value;
   try {
     const url = new URL(value);
-    return url.protocol === "http:" || url.protocol === "https:" ? url.href : null;
+    return url.protocol === "https:" ? url.href : null;
   } catch {
     return null;
   }
