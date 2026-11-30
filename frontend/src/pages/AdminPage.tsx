@@ -258,6 +258,7 @@ export function AdminPage() {
     if (!loggedIn || tab !== "finance") return;
     // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch state belongs to finance tab/period
     void refreshFinance();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- refresh is scoped to the selected finance period
   }, [tab, loggedIn, financeMonth, includeVoided]);
 
   async function handleLogin(username: string, password: string): Promise<void> {
