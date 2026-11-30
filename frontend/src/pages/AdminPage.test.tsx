@@ -470,4 +470,60 @@ describe("AdminPage", () => {
     expect(container.querySelector(".admin-table")).toBeNull();
     expect(screen.getByText("Rp 90.000")).toBeInTheDocument();
   });
+
+  it("tab Stok -> daftar bahan + adjustment mengirim payload", async () => {
+    const user = userEvent.setup();
+    const ingredient = { id: "ing-oat", name: "Oat", unit: "gram", stock_qty: 100, reserved_qty: 20, available_qty: 80, min_threshold: 10, cost_per_unit: 3, low_stock: false };
+    const calls: Array<{ url: string; method: string; body: string }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const u = String(url); const method = init?.method ?? "GET";
+      calls.push({ url: u, method, body: String(init?.body ?? "") });
+      if (u.includes("/csrf")) return resp({ status: "success", data: { csrfToken: "t1" } });
+      if (u.includes("/admin/ingredients/ing-oat/adjust")) return resp({ status: "success", data: ingredient });
+      if (u.includes("/admin/ingredients")) return resp({ status: "success", data: [ingredient] });
+      if (u.includes("/admin/orders")) return resp({ status: "success", data: [] });
+      if (u.includes("/admin/products")) return resp({ status: "success", data: [] });
+      return resp({ status: "success", data: [] });
+    }));
+    render(<MemoryRouter><AdminPage /></MemoryRouter>);
+    await user.click(await screen.findByRole("button", { name: "Stok" }));
+    expect(await screen.findByText("Saldo bahan")).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Bahan"), "ing-oat");
+    await user.type(screen.getByLabelText(/perubahan jumlah/i), "20");
+    await user.type(screen.getByLabelText(/hpp baru/i), "4");
+    await user.type(screen.getByLabelText("Catatan"), "Restock");
+    await user.click(screen.getByRole("button", { name: "Perbarui Stok" }));
+    const adjust = calls.find((call) => call.url.includes("/adjust"));
+    expect(JSON.parse(adjust?.body ?? "{}")).toEqual({ qty_add: 20, cost_per_unit: 4, notes: "Restock" });
+    expect(await screen.findByText("Stok diperbarui.")).toBeInTheDocument();
+  });
+
+  it("tab Resep -> tambah baris, cegah duplikat, simpan payload", async () => {
+    const user = userEvent.setup();
+    const product = { id: "prod-1", name: "Oat Bowl", category_id: "cat_food", price: 25000, tags: [], image_url: null, description: null, name_en: null, description_en: null, source: "admin", is_active: true, nutrition: { calories_kcal: 1, protein_g: 1, carbs_g: 1, fat_g: 1, fiber_g: 1, sugar_g: 1 }, allergens: [] as string[] };
+    const ingredient = { id: "ing-oat", name: "Oat", unit: "gram", stock_qty: 100, reserved_qty: 0, available_qty: 100, min_threshold: 10, cost_per_unit: 3, low_stock: false };
+    const calls: Array<{ url: string; method: string; body: string }> = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      const u = String(url); const method = init?.method ?? "GET";
+      calls.push({ url: u, method, body: String(init?.body ?? "") });
+      if (u.includes("/csrf")) return resp({ status: "success", data: { csrfToken: "t1" } });
+      if (u.endsWith("/recipe")) return resp({ status: "success", data: [{ ingredient_id: "ing-oat", ingredient_name: "Oat", unit: "gram", quantity_required: 5 }] });
+      if (u.includes("/recipe") && method === "PUT") return resp({ status: "success", data: [] });
+      if (u.includes("/admin/ingredients")) return resp({ status: "success", data: [ingredient] });
+      if (u.includes("/admin/products")) return resp({ status: "success", data: [product] });
+      if (u.includes("/admin/orders")) return resp({ status: "success", data: [] });
+      return resp({ status: "success", data: [] });
+    }));
+    render(<MemoryRouter><AdminPage /></MemoryRouter>);
+    await user.click(await screen.findByRole("button", { name: "Resep" }));
+    expect(await screen.findByText("Resep produk")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Tambah Bahan" }));
+    await user.selectOptions(screen.getByLabelText("Bahan 2"), "ing-oat");
+    await user.type(screen.getAllByLabelText("Jumlah", { exact: true }).at(-1)!, "2");
+    expect(screen.getByRole("button", { name: /simpan resep/i })).toBeDisabled();
+    await user.click(screen.getAllByRole("button", { name: /hapus/i }).at(-1)!);
+    expect(screen.getByRole("button", { name: /simpan resep/i })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: /simpan resep/i }));
+    expect(calls.some((call) => call.method === "PUT" && call.url.includes("/recipe"))).toBe(true);
+  });
 });

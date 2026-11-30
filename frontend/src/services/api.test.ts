@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { apiGet, getProducts, getCart, updateCartItem, removeCartItem, ApiError } from "./api.ts";
+import { apiGet, getProducts, getCart, updateCartItem, removeCartItem, adminCreateIngredient, adminAdjustIngredient, adminReplaceRecipe, ApiError } from "./api.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -51,5 +51,35 @@ describe("apiPut/apiDelete cart", () => {
   it("getCart network gagal → ApiError", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("down"); }));
     await expect(getCart()).rejects.toBeInstanceOf(ApiError);
+  });
+});
+
+describe("admin inventory API", () => {
+  it("mutasi bahan mengambil CSRF lalu mengirim payload", async () => {
+    const f = vi.fn(async (url: string) => url.includes("/csrf")
+      ? new Response(JSON.stringify({ status: "success", data: { csrfToken: "csrf-1" } }))
+      : new Response(JSON.stringify({ status: "success", data: { id: "ing-oat" } }), { status: 201 }));
+    vi.stubGlobal("fetch", f);
+    await adminCreateIngredient({ id: "ing-oat", name: "Oat", unit: "gram", min_threshold: 10, cost_per_unit: 2 });
+    const [, request] = (f.mock.calls as unknown[][])[1] as [string, RequestInit];
+    expect(request).toMatchObject({ method: "POST", credentials: "include" });
+    expect(request.headers).toMatchObject({ "x-csrf-token": "csrf-1" });
+    expect(JSON.parse(String(request.body))).toMatchObject({ id: "ing-oat", unit: "gram" });
+  });
+
+  it("stock adjustment and recipe replace use endpoint + body yang benar", async () => {
+    const f = vi.fn(async (url: string) => url.includes("/csrf")
+      ? new Response(JSON.stringify({ status: "success", data: { csrfToken: "csrf-2" } }))
+      : new Response(JSON.stringify({ status: "success", data: [] })));
+    vi.stubGlobal("fetch", f);
+    await adminAdjustIngredient("ing-oat", { qty_add: 20, cost_per_unit: 3, notes: "Restock" });
+    await adminReplaceRecipe("prod-1", [{ ingredient_id: "ing-oat", quantity_required: 5 }]);
+    const calls = f.mock.calls as unknown[][];
+    const adjust = calls.find(([url]) => String(url).includes("/adjust"));
+    const recipe = calls.find(([url]) => String(url).includes("/recipe"));
+    expect(adjust?.[0]).toContain("/admin/ingredients/ing-oat/adjust");
+    expect(JSON.parse(String((adjust?.[1] as RequestInit).body))).toEqual({ qty_add: 20, cost_per_unit: 3, notes: "Restock" });
+    expect(recipe?.[0]).toContain("/admin/products/prod-1/recipe");
+    expect(JSON.parse(String((recipe?.[1] as RequestInit).body))).toEqual({ items: [{ ingredient_id: "ing-oat", quantity_required: 5 }] });
   });
 });

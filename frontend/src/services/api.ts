@@ -221,6 +221,46 @@ export function adminUpdateProduct(id: string, product: { name: string; category
   return adminMutate<{ id: string }>(`/admin/products/${encodeURIComponent(id)}`, "PUT", product);
 }
 
+export type Ingredient = {
+  id: string;
+  name: string;
+  unit: "gram" | "ml" | "pcs";
+  stock_qty: number;
+  reserved_qty: number;
+  available_qty: number;
+  min_threshold: number;
+  cost_per_unit: number;
+  low_stock: boolean;
+};
+
+export type IngredientInput = { name: string; unit: Ingredient["unit"]; min_threshold: number; cost_per_unit: number };
+
+export function adminListIngredients(): Promise<Ingredient[]> {
+  return apiGet<Ingredient[]>("/admin/ingredients");
+}
+
+export function adminCreateIngredient(input: IngredientInput & { id: string }): Promise<Ingredient> {
+  return adminMutate<Ingredient>("/admin/ingredients", "POST", input);
+}
+
+export function adminUpdateIngredient(id: string, input: IngredientInput): Promise<Ingredient> {
+  return adminMutate<Ingredient>(`/admin/ingredients/${encodeURIComponent(id)}`, "PUT", input);
+}
+
+export function adminAdjustIngredient(id: string, input: { qty_add: number; cost_per_unit: number; notes: string }): Promise<Ingredient> {
+  return adminMutate<Ingredient>(`/admin/ingredients/${encodeURIComponent(id)}/adjust`, "POST", input);
+}
+
+export type RecipeItem = { ingredient_id: string; ingredient_name: string; unit: Ingredient["unit"]; quantity_required: number };
+
+export function adminGetRecipe(productId: string): Promise<RecipeItem[]> {
+  return apiGet<RecipeItem[]>(`/admin/products/${encodeURIComponent(productId)}/recipe`);
+}
+
+export function adminReplaceRecipe(productId: string, items: Array<{ ingredient_id: string; quantity_required: number }>): Promise<RecipeItem[]> {
+  return adminMutate<RecipeItem[]>(`/admin/products/${encodeURIComponent(productId)}/recipe`, "PUT", { items });
+}
+
 export type PendingOrder = { id: string; unique_code: string; total_amount: number; paid_amount: number | null; status: string; delivery_method: string; delivery_fee: number | null; created_at: string; customer_name?: string | null; paid_at?: string | null; queue_date?: string | null; queue_no?: number | null };
 
 export function adminListOrders(status = "pending_payment"): Promise<PendingOrder[]> {

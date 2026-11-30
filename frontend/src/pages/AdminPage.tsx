@@ -20,10 +20,17 @@ import {
   adminUpdatePost,
   adminDeletePost,
   adminRestorePost,
+  adminListIngredients,
+  adminCreateIngredient,
+  adminUpdateIngredient,
+  adminAdjustIngredient,
+  adminGetRecipe,
+  adminReplaceRecipe,
   type Product,
   type AdminPost,
   type PendingOrder,
   type OrderDetail,
+  type Ingredient,
 } from "../services/api.ts";
 import { rupiah } from "../utils/format.ts";
 import { queueNo } from "../utils/queue.ts";
@@ -31,7 +38,10 @@ import "./admin.css";
 
 type Form = { id: string; name: string; category_id: string; price: number; tagsInput: string; nameEn: string; descEn: string };
 const EMPTY: Form = { id: "", name: "", category_id: "cat_food", price: 0, tagsInput: "", nameEn: "", descEn: "" };
-type Tab = "orders" | "products" | "posts";
+type Tab = "orders" | "products" | "posts" | "stock" | "recipes";
+type IngredientForm = { id: string; name: string; unit: Ingredient["unit"]; minThreshold: string; costPerUnit: string };
+type RecipeDraft = { ingredient_id: string; quantity_required: string };
+const EMPTY_INGREDIENT: IngredientForm = { id: "", name: "", unit: "gram", minThreshold: "0", costPerUnit: "0" };
 
 function useDesktop(): boolean {
   const [desktop, setDesktop] = useState(() =>
@@ -100,6 +110,23 @@ export function AdminPage() {
   const [posts, setPosts] = useState<AdminPost[]>([]);
   const [editingPostId, setEditingPostId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [ingredients, setIngredients] = useState<Ingredient[]>([]);
+  const [ingredientForm, setIngredientForm] = useState<IngredientForm>(EMPTY_INGREDIENT);
+  const [editingIngredientId, setEditingIngredientId] = useState<string | null>(null);
+  const [stockIngredientId, setStockIngredientId] = useState("");
+  const [stockQty, setStockQty] = useState("");
+  const [stockCost, setStockCost] = useState("");
+  const [stockNotes, setStockNotes] = useState("");
+  const [inventoryLoading, setInventoryLoading] = useState(false);
+  const [inventoryError, setInventoryError] = useState("");
+  const [inventoryMsg, setInventoryMsg] = useState("");
+  const [recipeProductId, setRecipeProductId] = useState("");
+  const [recipeDraft, setRecipeDraft] = useState<RecipeDraft[]>([]);
+  const [recipeLoading, setRecipeLoading] = useState(false);
+  const [recipeSaving, setRecipeSaving] = useState(false);
+  const [recipeLoadError, setRecipeLoadError] = useState("");
+  const [recipeError, setRecipeError] = useState("");
+  const [recipeMsg, setRecipeMsg] = useState("");
   const desktop = useDesktop();
   const formRef = useRef<HTMLElement>(null);
 
@@ -126,6 +153,29 @@ export function AdminPage() {
     setLoggedIn(true);
   }
 
+  async function refreshInventory(): Promise<void> {
+    setInventoryLoading(true);
+    setInventoryError("");
+    try { setIngredients(await adminListIngredients()); } catch (e: unknown) {
+      if (e instanceof ApiError && e.code === "UNAUTH") { setLoggedIn(false); return; }
+      setInventoryError(e instanceof Error ? e.message : "Gagal memuat bahan");
+    } finally { setInventoryLoading(false); }
+  }
+
+  async function refreshRecipe(productId: string): Promise<void> {
+    if (productId === "") { setRecipeDraft([]); return; }
+    setRecipeLoading(true);
+    setRecipeLoadError("");
+    setRecipeError("");
+    try {
+      const items = await adminGetRecipe(productId);
+      setRecipeDraft(items.map(({ ingredient_id, quantity_required }) => ({ ingredient_id, quantity_required: String(quantity_required) })));
+    } catch (e: unknown) {
+      if (e instanceof ApiError && e.code === "UNAUTH") { setLoggedIn(false); return; }
+      setRecipeLoadError(e instanceof Error ? e.message : "Gagal memuat resep");
+    } finally { setRecipeLoading(false); }
+  }
+
   function onError(e: unknown, fallback: string): void {
     if (e instanceof ApiError && e.code === "UNAUTH") { setLoggedIn(false); return; }
     setError(e instanceof Error ? e.message : fallback);
@@ -145,6 +195,7 @@ export function AdminPage() {
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- state di-set async setelah await
     void refresh();
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- boot sekali
   }, []);
 
   useEffect(() => {
@@ -153,6 +204,18 @@ export function AdminPage() {
     refreshOrders(orderFilter).catch((e: unknown) => onError(e, "Gagal memuat pesanan"));
     setDetail(null);
   }, [orderFilter, loggedIn]);
+
+  useEffect(() => {
+    if (!loggedIn || (tab !== "stock" && tab !== "recipes")) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch state belongs to tab activation
+    void refreshInventory();
+  }, [tab, loggedIn]);
+
+  useEffect(() => {
+    if (!loggedIn || tab !== "recipes") return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch state belongs to product selection
+    if (recipeProductId !== "") void refreshRecipe(recipeProductId);
+  }, [tab, loggedIn, recipeProductId]);
 
   async function handleLogin(username: string, password: string): Promise<void> {
     await adminLogin(username, password);
@@ -180,6 +243,39 @@ export function AdminPage() {
     } catch (e: unknown) {
       onError(e, editingId !== null ? "Gagal menyimpan perubahan" : "Gagal menambah produk");
     }
+  }
+
+  async function handleIngredientSubmit(e: FormEvent): Promise<void> {
+    e.preventDefault(); setInventoryError(""); setInventoryMsg("");
+    const input = { name: ingredientForm.name.trim(), unit: ingredientForm.unit, min_threshold: Number(ingredientForm.minThreshold), cost_per_unit: Number(ingredientForm.costPerUnit) };
+    try {
+      if (editingIngredientId === null) await adminCreateIngredient({ id: ingredientForm.id.trim(), ...input });
+      else await adminUpdateIngredient(editingIngredientId, input);
+      setIngredientForm(EMPTY_INGREDIENT); setEditingIngredientId(null); setInventoryMsg("Bahan tersimpan."); await refreshInventory();
+    } catch (e: unknown) { onError(e, "Gagal menyimpan bahan"); }
+  }
+
+  async function handleStockSubmit(e: FormEvent): Promise<void> {
+    e.preventDefault(); setInventoryError(""); setInventoryMsg("");
+    try {
+      await adminAdjustIngredient(stockIngredientId, { qty_add: Number(stockQty), cost_per_unit: Number(stockCost), notes: stockNotes.trim() });
+      setStockQty(""); setStockNotes(""); setInventoryMsg("Stok diperbarui."); await refreshInventory();
+    } catch (e: unknown) { onError(e, "Gagal memperbarui stok"); }
+  }
+
+  async function handleRecipeSubmit(e: FormEvent): Promise<void> {
+    e.preventDefault(); setRecipeError(""); setRecipeMsg("");
+    const ids = recipeDraft.map((row) => row.ingredient_id).filter(Boolean);
+    if (new Set(ids).size !== ids.length) { setRecipeError("Bahan duplikat. Pilih bahan lain."); return; }
+    if (recipeDraft.some((row) => Number(row.quantity_required) <= 0)) { setRecipeError("Jumlah setiap bahan harus lebih dari nol."); return; }
+    setRecipeSaving(true);
+    try {
+      await adminReplaceRecipe(recipeProductId, recipeDraft.map((row) => ({ ingredient_id: row.ingredient_id, quantity_required: Number(row.quantity_required) })));
+      setRecipeMsg("Resep tersimpan.");
+    } catch (e: unknown) {
+      if (e instanceof ApiError && e.code === "UNAUTH") { setLoggedIn(false); return; }
+      setRecipeError(e instanceof Error ? e.message : "Gagal menyimpan resep");
+    } finally { setRecipeSaving(false); }
   }
 
   function startEdit(p: Product): void {
@@ -339,6 +435,8 @@ export function AdminPage() {
   async function handleDeactivate(id: string): Promise<void> { await act(() => adminDeactivateProduct(id), "Gagal menonaktifkan"); }
   async function handleReactivate(id: string): Promise<void> { await act(() => adminReactivateProduct(id), "Gagal mengaktifkan"); }
 
+  const hasDuplicateRecipeIngredient = new Set(recipeDraft.map((row) => row.ingredient_id).filter(Boolean)).size !== recipeDraft.filter((row) => row.ingredient_id !== "").length;
+
   if (booting) {
     return (
       <main className="admin-page" aria-label="Memuat admin">
@@ -358,6 +456,8 @@ export function AdminPage() {
       <nav className="admin-tabs" aria-label="Bagian admin">
         <button type="button" className={tab === "orders" ? "admin-tab admin-tab--active" : "admin-tab"} aria-pressed={tab === "orders"} onClick={() => setTab("orders")}>Pesanan</button>
         <button type="button" className={tab === "products" ? "admin-tab admin-tab--active" : "admin-tab"} aria-pressed={tab === "products"} onClick={() => setTab("products")}>Produk</button>
+        <button type="button" className={tab === "stock" ? "admin-tab admin-tab--active" : "admin-tab"} aria-pressed={tab === "stock"} onClick={() => setTab("stock")}>Stok</button>
+        <button type="button" className={tab === "recipes" ? "admin-tab admin-tab--active" : "admin-tab"} aria-pressed={tab === "recipes"} onClick={() => { setRecipeProductId(products[0]?.id ?? ""); setTab("recipes"); }}>Resep</button>
         <button type="button" className={tab === "posts" ? "admin-tab admin-tab--active" : "admin-tab"} aria-pressed={tab === "posts"} onClick={() => setTab("posts")}>Post</button>
       </nav>
 
@@ -568,6 +668,57 @@ export function AdminPage() {
             </ul>
           </section>
         </div>
+      ) : tab === "stock" ? (
+        <div className="admin-orders inventory-layout">
+          <section className="admin-section admin-detail">
+            <h2 className="admin-subhead">{editingIngredientId === null ? "Tambah bahan" : `Edit bahan: ${editingIngredientId}`}</h2>
+            <form className="admin-form" onSubmit={(e) => void handleIngredientSubmit(e)}>
+              <label htmlFor="ingredient-id">ID bahan</label>
+              <input id="ingredient-id" value={ingredientForm.id} onChange={(e) => setIngredientForm({ ...ingredientForm, id: e.target.value })} required disabled={editingIngredientId !== null} />
+              <label htmlFor="ingredient-name">Nama bahan</label>
+              <input id="ingredient-name" value={ingredientForm.name} onChange={(e) => setIngredientForm({ ...ingredientForm, name: e.target.value })} required />
+              <label htmlFor="ingredient-unit">Satuan</label>
+              <select id="ingredient-unit" value={ingredientForm.unit} onChange={(e) => setIngredientForm({ ...ingredientForm, unit: e.target.value as Ingredient["unit"] })}>
+                <option value="gram">gram</option><option value="ml">ml</option><option value="pcs">pcs</option>
+              </select>
+              <label htmlFor="ingredient-threshold">Batas minimum</label>
+              <input id="ingredient-threshold" type="number" min="0" step="any" value={ingredientForm.minThreshold} onChange={(e) => setIngredientForm({ ...ingredientForm, minThreshold: e.target.value })} required />
+              <label htmlFor="ingredient-cost">HPP per satuan (Rp)</label>
+              <input id="ingredient-cost" type="number" min="0" step="any" value={ingredientForm.costPerUnit} onChange={(e) => setIngredientForm({ ...ingredientForm, costPerUnit: e.target.value })} required />
+              <div className="admin-form-actions"><button type="submit" className="admin-btn">{editingIngredientId === null ? "Tambah Bahan" : "Simpan Perubahan"}</button>{editingIngredientId !== null ? <button type="button" className="admin-btn admin-btn--ghost" onClick={() => { setEditingIngredientId(null); setIngredientForm(EMPTY_INGREDIENT); }}>Batal</button> : null}</div>
+            </form>
+          </section>
+          <section className="admin-section admin-detail">
+            <h2 className="admin-subhead">Koreksi stok</h2>
+            <form className="admin-form" onSubmit={(e) => void handleStockSubmit(e)}>
+              <label htmlFor="stock-ingredient">Bahan</label>
+              <select id="stock-ingredient" value={stockIngredientId} onChange={(e) => setStockIngredientId(e.target.value)} required><option value="">Pilih bahan</option>{ingredients.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select>
+              <label htmlFor="stock-qty">Perubahan jumlah (+ restock, − koreksi)</label>
+              <input id="stock-qty" type="number" step="any" value={stockQty} onChange={(e) => setStockQty(e.target.value)} required />
+              <label htmlFor="stock-cost">HPP baru (Rp)</label>
+              <input id="stock-cost" type="number" min="0" step="any" value={stockCost} onChange={(e) => setStockCost(e.target.value)} required />
+              <label htmlFor="stock-notes">Catatan</label>
+              <textarea id="stock-notes" value={stockNotes} onChange={(e) => setStockNotes(e.target.value)} minLength={1} maxLength={500} required rows={3} />
+              <button type="submit" className="admin-btn" disabled={stockIngredientId === "" || stockQty === "" || Number(stockQty) === 0 || stockCost === "" || stockNotes.trim() === ""}>Perbarui Stok</button>
+            </form>
+          </section>
+          <section className="admin-section inventory-list-section">
+            <h2 className="admin-subhead">Saldo bahan</h2>
+            {inventoryLoading ? <p className="admin-empty" role="status">Memuat bahan…</p> : inventoryError !== "" ? <div><p className="admin-error" role="alert">{inventoryError}</p><button type="button" className="admin-btn admin-btn--ghost" onClick={() => void refreshInventory()}>Coba lagi</button></div> : ingredients.length === 0 ? <p className="admin-empty">Belum ada bahan. Tambahkan bahan untuk mulai mengatur stok.</p> : <div className="admin-table-wrap"><table className="admin-table inventory-table"><thead><tr><th scope="col">Bahan</th><th scope="col">Fisik</th><th scope="col">Reserved</th><th scope="col">Tersedia</th><th scope="col">Minimum</th><th scope="col">HPP</th><th scope="col">Aksi</th></tr></thead><tbody>{ingredients.map((item) => <tr key={item.id} className={item.low_stock ? "inventory-low" : ""}><td><strong>{item.name}</strong><br /><small className="admin-id">{item.id} · {item.unit}</small>{item.low_stock ? <><br /><span className="status-badge inventory-warning">Stok rendah</span></> : null}</td><td>{item.stock_qty}</td><td>{item.reserved_qty}</td><td><strong>{item.available_qty}</strong></td><td>{item.min_threshold}</td><td>{rupiah(item.cost_per_unit)}</td><td><button type="button" className="admin-btn admin-btn--ghost" onClick={() => { setEditingIngredientId(item.id); setIngredientForm({ id: item.id, name: item.name, unit: item.unit, minThreshold: String(item.min_threshold), costPerUnit: String(item.cost_per_unit) }); }}>Edit</button></td></tr>)}</tbody></table></div>}
+            {inventoryMsg !== "" ? <p className="admin-success" role="status" aria-live="polite">{inventoryMsg}</p> : null}
+          </section>
+        </div>
+      ) : tab === "recipes" ? (
+        <section className="admin-section admin-detail recipe-editor">
+          <h2 className="admin-subhead">Resep produk</h2>
+          <label htmlFor="recipe-product">Produk</label>
+          <select id="recipe-product" value={recipeProductId} onChange={(e) => { setRecipeProductId(e.target.value); setRecipeMsg(""); }}><option value="">Pilih produk</option>{products.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}</select>
+          {recipeLoading ? <p className="admin-empty" role="status">Memuat resep…</p> : recipeLoadError !== "" ? <div><p className="admin-error" role="alert">{recipeLoadError}</p><button type="button" className="admin-btn admin-btn--ghost" onClick={() => void refreshRecipe(recipeProductId)}>Coba lagi</button></div> : recipeProductId === "" ? <p className="admin-empty">Pilih produk untuk mengatur bahan.</p> : <form className="admin-form recipe-form" onSubmit={(e) => void handleRecipeSubmit(e)}>
+            {recipeDraft.length === 0 ? <p className="admin-empty">Belum ada bahan dalam resep.</p> : recipeDraft.map((row, index) => <div className="recipe-row" key={`${row.ingredient_id}-${index}`}><label htmlFor={`recipe-ingredient-${index}`}>Bahan {index + 1}</label><select id={`recipe-ingredient-${index}`} value={row.ingredient_id} onChange={(e) => setRecipeDraft(recipeDraft.map((item, i) => i === index ? { ...item, ingredient_id: e.target.value } : item))}><option value="">Pilih bahan</option>{ingredients.map((item) => <option key={item.id} value={item.id}>{item.name} ({item.unit})</option>)}</select><label htmlFor={`recipe-qty-${index}`}>Jumlah</label><div className="recipe-qty"><input id={`recipe-qty-${index}`} type="number" min="0.000001" step="any" value={row.quantity_required} onChange={(e) => setRecipeDraft(recipeDraft.map((item, i) => i === index ? { ...item, quantity_required: e.target.value } : item))} required /><span>{ingredients.find((item) => item.id === row.ingredient_id)?.unit ?? "satuan"}</span><button type="button" className="admin-btn admin-btn--ghost-danger" onClick={() => setRecipeDraft(recipeDraft.filter((_, i) => i !== index))}>Hapus</button></div></div>)}
+            <div className="admin-form-actions"><button type="button" className="admin-btn admin-btn--ghost" onClick={() => setRecipeDraft([...recipeDraft, { ingredient_id: "", quantity_required: "" }])}>Tambah Bahan</button><button type="submit" className="admin-btn" disabled={recipeSaving || hasDuplicateRecipeIngredient || recipeDraft.some((row) => row.ingredient_id === "" || row.quantity_required === "")}>{recipeSaving ? "Menyimpan…" : "Simpan Resep"}</button></div>
+            {recipeError !== "" ? <p className="admin-error" role="alert">{recipeError}</p> : null}{recipeMsg !== "" ? <p className="admin-success" role="status" aria-live="polite">{recipeMsg}</p> : null}
+          </form>}
+        </section>
       ) : (
         <div className="admin-orders">
           <section className="admin-section">

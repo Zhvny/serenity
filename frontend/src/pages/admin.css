@@ -225,6 +225,22 @@
 .post-preview .post-image { margin-top: 0; }
 .admin-detail-actions .admin-btn { width: 100%; }
 
+.inventory-layout { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.inventory-list-section { grid-column: 1 / -1; min-width: 0; }
+.inventory-table { min-width: 760px; }
+.inventory-low { background: color-mix(in srgb, var(--error) 5%, var(--canvas)); }
+.inventory-warning { color: var(--error); border-color: var(--error); margin-top: var(--sp-xs); }
+.admin-success { color: var(--primary-deep); font-weight: 500; }
+.recipe-editor { max-width: 760px; }
+.recipe-editor > select { min-height: 36px; border: 1px solid var(--hairline); border-radius: var(--r-sm); padding: var(--sp-sm) var(--sp-md); font: inherit; background: var(--canvas); color: var(--ink); margin-bottom: var(--sp-lg); }
+.recipe-form { max-width: none; }
+.recipe-row { border: 1px solid var(--hairline); border-radius: var(--r-md); padding: var(--sp-md); }
+.recipe-row > label { display: block; margin-bottom: var(--sp-xs); }
+.recipe-row select { min-height: 36px; border: 1px solid var(--hairline); border-radius: var(--r-sm); padding: var(--sp-sm) var(--sp-md); font: inherit; background: var(--canvas); color: var(--ink); width: 100%; }
+.recipe-qty { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: var(--sp-sm); }
+.recipe-qty input { min-width: 0; }
+@media (max-width: 700px) { .inventory-layout { grid-template-columns: 1fr; } .inventory-list-section { grid-column: auto; } .recipe-qty { grid-template-columns: 1fr auto; } .recipe-qty .admin-btn { grid-column: 1 / -1; } }
+
 /* Chip tag yang sudah ada di form produk */
 .admin-tags { display: flex; flex-wrap: wrap; gap: var(--sp-sm); align-items: center; margin-top: var(--sp-xs); }
 .admin-tags--scroll { align-items: flex-start; align-content: flex-start; max-height: 190px; overflow-y: auto; padding: var(--sp-sm); border: 1px solid var(--hairline); border-radius: var(--r-md); }
