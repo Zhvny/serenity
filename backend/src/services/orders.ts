@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { DeliveryMethod, Order, OrderMode, OrderStatus } from "../types.js";
 import { consumeOrder, releaseOrder } from "./inventoryReservations.js";
+import { recordPaidOrder } from "./accounting.js";
 
 export function newCode(): string {
   // 128-bit crypto-random, hex uppercase (dipindah dari routes/qris.ts agar dipakai topup).
@@ -106,6 +107,7 @@ export async function markPaid(pool: Pool, code: string, paidAmount: number): Pr
     await client.query("UPDATE orders SET status = $2, paid_amount = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $1", [row.id, next, paidAmount]);
     if (next === "paid") {
       await consumeOrder(client, row.id);
+      await recordPaidOrder(client, row.id);
       await assignPaymentQueue(client, row.id, new Date());
     }
     await client.query("COMMIT");
@@ -129,6 +131,7 @@ export async function settleParent(pool: Pool, code: string): Promise<SettleResu
     if (Number(children.rows[0]?.s ?? 0) < remaining) { await client.query("ROLLBACK"); return "insufficient"; }
     await client.query("UPDATE orders SET status = 'paid', updated_at = CURRENT_TIMESTAMP WHERE id = $1", [parent.id]);
     await consumeOrder(client, parent.id);
+    await recordPaidOrder(client, parent.id);
     await assignPaymentQueue(client, parent.id, new Date());
     await client.query("COMMIT");
     return "paid";
@@ -200,6 +203,7 @@ export async function setStatus(pool: Pool, id: string, status: OrderStatus): Pr
     await client.query("UPDATE orders SET status = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1", [id, status]);
     if (status === "paid") {
       await consumeOrder(client, id);
+      await recordPaidOrder(client, id);
       await assignPaymentQueue(client, id, new Date());
     } else if (status === "expired" || status === "failed") {
       await releaseOrder(client, id);

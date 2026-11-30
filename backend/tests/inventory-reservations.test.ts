@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createPool } from "../src/db/pool.js";
 import { consumeOrder, releaseOrder, reserveOrder } from "../src/services/inventoryReservations.js";
+import { recordPaidOrder } from "../src/services/accounting.js";
 
 const pool = createPool();
 const suffix = randomUUID().replace(/-/g, "").slice(0, 20);
@@ -11,6 +12,7 @@ const ingredientId = `test_ing_${suffix}`;
 const orderId = `HP-RES-${suffix}`;
 
 after(async () => {
+  await pool.query("DELETE FROM accounting_entries WHERE ref_type = 'order' AND ref_id = $1", [orderId]);
   await pool.query("DELETE FROM orders WHERE id = $1", [orderId]);
   await pool.query("DELETE FROM stock_mutations WHERE ingredient_id = $1", [ingredientId]);
   await pool.query("DELETE FROM recipe_items WHERE product_id = $1", [productId]);
@@ -46,6 +48,8 @@ describe("inventory reservations", () => {
       await consumeClient.query("BEGIN");
       await consumeOrder(consumeClient, orderId, "test");
       await consumeOrder(consumeClient, orderId, "test");
+      await recordPaidOrder(consumeClient, orderId);
+      await recordPaidOrder(consumeClient, orderId);
       await consumeClient.query("COMMIT");
     } finally { consumeClient.release(); }
     stock = (await pool.query<{ stock_qty: string; reserved_qty: string }>("SELECT stock_qty, reserved_qty FROM ingredients WHERE id = $1", [ingredientId])).rows[0];
@@ -64,6 +68,8 @@ describe("inventory reservations", () => {
     assert.equal(reservation.rows[0]?.state, "released");
     const snapshot = await pool.query<{ unit_cost: string; cogs_amount: string }>("SELECT unit_cost, cogs_amount FROM order_ingredient_reservations WHERE order_id = $1", [orderId]);
     assert.deepEqual(snapshot.rows[0], { unit_cost: "7.50", cogs_amount: "15.00" });
+    const ledger = await pool.query<{ type: string; amount: string }>("SELECT type, amount FROM accounting_entries WHERE ref_type = 'order' AND ref_id = $1 ORDER BY type", [orderId]);
+    assert.deepEqual(ledger.rows, [{ type: "cogs", amount: "15.00" }, { type: "revenue", amount: "1000.00" }]);
     const mutations = await pool.query<{ type: string; qty_delta: string }>("SELECT type, qty_delta FROM stock_mutations WHERE ref_code = $1 ORDER BY id", [orderId]);
     assert.deepEqual(mutations.rows, [
       { type: "reserve_order", qty_delta: "0.00" },
