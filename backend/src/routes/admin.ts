@@ -7,6 +7,7 @@ import { inventoryRepo } from "../repos/inventory.js";
 import { createSession, destroySession, isLocked, recordLogin, sessionUser, verifyPassword } from "../services/adminAuth.js";
 import { markPaid, settleParent } from "../services/orders.js";
 import { releaseOrder } from "../services/inventoryReservations.js";
+import { createExpense, dailySummary, listExpenses, summary, voidExpense } from "../repos/accounting.js";
 
 const loginSchema = z.object({ username: z.string().min(1).max(64), password: z.string().min(1).max(256) });
 // URL gambar: absolut http(s) ATAU path relatif-root (/images/...). Menolak
@@ -60,6 +61,24 @@ const recipeSchema = z.object({
     ids.add(item.ingredient_id);
   });
 });
+const monthSchema = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Bulan tidak valid");
+const expenseDate = (value: string): boolean => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const parsed = new Date(`${value}T00:00:00Z`);
+  const now = new Date();
+  const max = new Date(now);
+  max.setUTCFullYear(max.getUTCFullYear() + 1);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value && parsed <= max;
+};
+const expenseSchema = z.object({
+  expense_date: z.string().refine(expenseDate, "Tanggal tidak valid"),
+  category: z.enum(["raw_material", "packaging", "operational", "transport", "marketing", "other"]),
+  amount: z.number().int().finite().positive().max(9_999_999_999),
+  vendor: z.string().trim().min(1).max(100),
+  description: z.string().trim().min(1).max(500),
+  evidence_url: z.string().max(500).refine((value) => /^(https:\/\/|\/)/.test(value), "URL bukti tidak valid"),
+});
+const voidExpenseSchema = z.object({ reason: z.string().trim().min(3).max(500) });
 
 export function loginRoute(pool: Pool): Hono {
   const r = new Hono();
@@ -198,6 +217,49 @@ export function adminRoutes(pool: Pool): Hono<{ Variables: AdminVars }> {
     const recipe = await inventory.replaceRecipe(id, body.items);
     await pool.query(`INSERT INTO audit_logs (actor, action, detail) VALUES ($1, $2, $3)`, [c.get("adminUser"), "replace_recipe", JSON.stringify({ product_id: id, item_count: body.items.length })]);
     return c.json({ status: "success", data: recipe });
+  });
+
+  r.get("/expenses", async (c) => {
+    const month = c.req.query("month");
+    const includeVoidedRaw = c.req.query("include_voided");
+    if (month !== undefined && !monthSchema.safeParse(month).success) return c.json({ status: "error", code: "INVALID_MONTH", message: "Bulan tidak valid" }, 400);
+    if (includeVoidedRaw !== undefined && includeVoidedRaw !== "true" && includeVoidedRaw !== "false") return c.json({ status: "error", code: "VALIDATION_ERROR", message: "include_voided tidak valid" }, 400);
+    return c.json({ status: "success", data: await listExpenses(pool, month, includeVoidedRaw === "true") });
+  });
+
+  r.post("/expenses", zValidator("json", expenseSchema, (result, c) => {
+    if (!result.success) return c.json({ status: "error", code: "VALIDATION_ERROR", message: "Input tidak valid" }, 400);
+  }), async (c) => {
+    const body = c.req.valid("json");
+    const created = await createExpense(pool, body, c.get("adminUser"));
+    return c.json({ status: "success", data: created }, 201);
+  });
+
+  r.post("/expenses/:id/void", zValidator("json", voidExpenseSchema, (result, c) => {
+    if (!result.success) return c.json({ status: "error", code: "VALIDATION_ERROR", message: "Alasan tidak valid" }, 400);
+  }), async (c) => {
+    const result = await voidExpense(pool, c.req.param("id"), c.get("adminUser"), c.req.valid("json").reason);
+    if (result === "not_found") return c.json({ status: "error", code: "EXPENSE_NOT_FOUND", message: "Pengeluaran tidak ditemukan" }, 404);
+    if (result === "already_void") return c.json({ status: "error", code: "EXPENSE_ALREADY_VOID", message: "Pengeluaran sudah dibatalkan" }, 409);
+    return c.json({ status: "success", data: { voided: true } });
+  });
+
+  r.get("/accounting/summary", async (c) => {
+    const month = c.req.query("month");
+    if (month === undefined || !monthSchema.safeParse(month).success) return c.json({ status: "error", code: "INVALID_MONTH", message: "Bulan wajib berformat YYYY-MM" }, 400);
+    return c.json({ status: "success", data: await summary(pool, month) });
+  });
+
+  r.get("/accounting/export", async (c) => {
+    const month = c.req.query("month");
+    if (month === undefined || !monthSchema.safeParse(month).success) return c.json({ status: "error", code: "INVALID_MONTH", message: "Bulan wajib berformat YYYY-MM" }, 400);
+    const rows = await dailySummary(pool, month);
+    const header = "date,revenue,cogs,gross_profit,opex,net_profit,paid_order_count,expense_count";
+    const quote = (value: string | number): string => { const text = String(value); return /[",\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text; };
+    const csv = [header, ...rows.map((row) => Object.values(row).map(quote).join(","))].join("\r\n") + "\r\n";
+    c.header("Content-Type", "text/csv; charset=utf-8");
+    c.header("Content-Disposition", `attachment; filename=serenity-accounting-${month}.csv`);
+    return c.body(csv);
   });
 
   // Daftar order untuk konfirmasi (default: pending_payment). PII tulis-saja:

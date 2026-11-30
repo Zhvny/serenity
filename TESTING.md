@@ -155,6 +155,18 @@ UI belum diimplementasikan. Ini exit criteria saat tab Stok/Resep ditambahkan ke
 | Session expiry | 401 kembali ke form login, bukan error loop |
 | Responsive/a11y | tanpa overflow; focus-visible; `aria-live` error/success |
 
+### 3.8 Accounting backend — Stage 3
+
+| Area | Kasus | Ekspektasi |
+|---|---|---|
+| Cost snapshot | HPP berubah setelah checkout | COGS memakai biaya reservation lama |
+| Paid ledger | mark-paid/settlement retry | satu revenue + satu COGS per order |
+| Revenue | overpayment | revenue memakai `total_amount`, bukan `paid_amount` |
+| Expense input | tanggal, nominal, kategori, URL invalid | 400 `VALIDATION_ERROR` |
+| Expense lifecycle | create → void → void ulang | row tetap ada; summary mengecualikan; second void 409 |
+| Summary | month half-open | revenue, COGS, Opex, profit, BEP tepat |
+| CSV | header, escaping, disposition | Excel/Sheets-compatible `text/csv` |
+
 ---
 
 ## 4. Matriks Kasus Frontend (per komponen/page)

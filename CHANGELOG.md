@@ -19,6 +19,7 @@ Format berdasarkan [Keep a Changelog](https://keepachangelog.com/en/1.0.0/):
 - Memperbarui `@hono/node-server` ke `2.1.11`; `npm audit` backend dan frontend bersih.
 
 ### Changed
+- Stage 3 backend menambahkan expense create/list/void, summary laba-rugi/BEP, dan CSV accounting export dengan validasi admin.
 - Stage 3 backend mulai menyimpan snapshot HPP bahan pada reservasi dan mencatat revenue/COGS order lunas secara idempoten.
 - Stage 2B menambahkan tab Admin Stok dan Resep: master bahan, koreksi stok, indikator stok rendah, recipe editor atomik, state loading/error/empty/success, dan kontrol aksesibilitas.
 - Stage 2 reservation backend mengunci stok saat checkout, mengonsumsi stok saat pembayaran penuh, dan me-release atau me-rollback stok saat order expired, gagal, atau dibatalkan secara atomik.
