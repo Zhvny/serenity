@@ -23,6 +23,14 @@ Prinsip: putih adalah desain; emerald tampil hemat (satu tombol hijau terisi per
 - **Aksesibilitas.** Kontras body ≥ 4.5:1, target tap ≥ 36px, font body ≥ 16px.
 - **Responsif mobile-first.**
 
+## 1.2 Admin Keuangan — Stage 3
+
+- Tab **Keuangan** memakai satu periode aktif (`YYYY-MM`), bukan filter tanggal bebas; ini menjaga ringkasan dan daftar pengeluaran membaca periode yang sama.
+- Ringkasan menempatkan laba bersih sebagai angka utama, dengan revenue, COGS, laba kotor, Opex, margin kontribusi, BEP, dan jumlah order sebagai konteks sekunder. Tidak memakai grafik dekoratif atau metrik tanpa tindakan.
+- Form pengeluaran berada di atas daftar pada layar kecil dan di kolom kiri pada desktop; daftar tetap berupa tabel yang dapat digeser horizontal.
+- Pengeluaran void tetap terlihat saat toggle "Tampilkan yang dibatalkan" aktif, diberi status tersier dan alasan; aksi void meminta alasan eksplisit sebelum dikirim.
+- Ekspor CSV adalah link sekunder dengan periode terlihat di label. State loading, kosong, error/retry, disabled, dan sukses memakai pola Admin Stok/Resep yang sama.
+
 ---
 
 ## 2. Palet Warna
