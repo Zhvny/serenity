@@ -261,6 +261,72 @@ export function adminReplaceRecipe(productId: string, items: Array<{ ingredient_
   return adminMutate<RecipeItem[]>(`/admin/products/${encodeURIComponent(productId)}/recipe`, "PUT", { items });
 }
 
+export type AdminExpense = {
+  id: string;
+  expense_date: string;
+  category: "raw_material" | "packaging" | "operational" | "transport" | "marketing" | "other";
+  amount: number;
+  vendor: string;
+  description: string;
+  evidence_url: string;
+  voided_at: string | null;
+  voided_by: string | null;
+  void_reason: string | null;
+  created_by: string;
+  created_at: string;
+  is_voided: boolean;
+};
+
+export type AdminExpenseInput = Omit<AdminExpense, "id" | "voided_at" | "voided_by" | "void_reason" | "created_by" | "created_at" | "is_voided">;
+
+export type AccountingSummary = {
+  month: string;
+  revenue: number;
+  cogs: number;
+  gross_profit: number;
+  opex: number;
+  net_profit: number;
+  contribution_margin: number | null;
+  break_even_nominal: number | null;
+  paid_order_count: number;
+  expense_count: number;
+};
+
+export type AccountingDay = {
+  date: string;
+  revenue: number;
+  cogs: number;
+  gross_profit: number;
+  opex: number;
+  net_profit: number;
+  paid_order_count: number;
+  expense_count: number;
+};
+
+export function adminListExpenses(month?: string, includeVoided = false): Promise<AdminExpense[]> {
+  const query = new URLSearchParams();
+  if (month !== undefined) query.set("month", month);
+  if (includeVoided) query.set("include_voided", "true");
+  const suffix = query.toString();
+  return apiGet<AdminExpense[]>(suffix === "" ? "/admin/expenses" : `/admin/expenses?${suffix}`);
+}
+
+export function adminCreateExpense(input: AdminExpenseInput): Promise<AdminExpense> {
+  return adminMutate<AdminExpense>("/admin/expenses", "POST", input);
+}
+
+export function adminVoidExpense(id: string, reason: string): Promise<{ voided: boolean }> {
+  return adminMutate<{ voided: boolean }>(`/admin/expenses/${encodeURIComponent(id)}/void`, "POST", { reason });
+}
+
+export function adminAccountingSummary(month: string): Promise<AccountingSummary> {
+  return apiGet<AccountingSummary>(`/admin/accounting/summary?month=${encodeURIComponent(month)}`);
+}
+
+export function adminAccountingExportUrl(month: string): string {
+  return `${BASE}/admin/accounting/export?month=${encodeURIComponent(month)}`;
+}
+
 export type PendingOrder = { id: string; unique_code: string; total_amount: number; paid_amount: number | null; status: string; delivery_method: string; delivery_fee: number | null; created_at: string; customer_name?: string | null; paid_at?: string | null; queue_date?: string | null; queue_no?: number | null };
 
 export function adminListOrders(status = "pending_payment"): Promise<PendingOrder[]> {

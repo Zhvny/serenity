@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { apiGet, getProducts, getCart, updateCartItem, removeCartItem, adminCreateIngredient, adminAdjustIngredient, adminReplaceRecipe, ApiError } from "./api.ts";
+import { apiGet, getProducts, getCart, updateCartItem, removeCartItem, adminCreateIngredient, adminAdjustIngredient, adminReplaceRecipe, adminListExpenses, adminCreateExpense, adminVoidExpense, adminAccountingSummary, adminAccountingExportUrl, ApiError } from "./api.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -81,5 +81,35 @@ describe("admin inventory API", () => {
     expect(JSON.parse(String((adjust?.[1] as RequestInit).body))).toEqual({ qty_add: 20, cost_per_unit: 3, notes: "Restock" });
     expect(recipe?.[0]).toContain("/admin/products/prod-1/recipe");
     expect(JSON.parse(String((recipe?.[1] as RequestInit).body))).toEqual({ items: [{ ingredient_id: "ing-oat", quantity_required: 5 }] });
+  });
+});
+
+describe("admin accounting API", () => {
+  it("expense list mengirim filter bulan dan void", async () => {
+    const f = vi.fn(async () => new Response(JSON.stringify({ status: "success", data: [] })));
+    vi.stubGlobal("fetch", f);
+    await adminListExpenses("2026-11", true);
+    expect((f.mock.calls as unknown[][])[0]?.[0]).toContain("/admin/expenses?month=2026-11&include_voided=true");
+  });
+
+  it("create dan void expense memakai CSRF + payload", async () => {
+    const f = vi.fn(async (url: string) => url.includes("/csrf")
+      ? new Response(JSON.stringify({ status: "success", data: { csrfToken: "csrf-expense" } }))
+      : new Response(JSON.stringify({ status: "success", data: { id: "e1", voided: true } }), { status: 201 }));
+    vi.stubGlobal("fetch", f);
+    await adminCreateExpense({ expense_date: "2026-11-30", category: "operational", amount: 1000, vendor: "Vendor", description: "Test", evidence_url: "/receipt" });
+    await adminVoidExpense("e1", "Duplikat");
+    const calls = f.mock.calls as unknown[][];
+    expect(calls.filter(([url]) => String(url).includes("/csrf"))).toHaveLength(2);
+    expect(JSON.parse(String((calls[1]?.[1] as RequestInit).body))).toMatchObject({ amount: 1000 });
+    expect(JSON.parse(String((calls[3]?.[1] as RequestInit).body))).toEqual({ reason: "Duplikat" });
+  });
+
+  it("summary memakai bulan ter-encode dan export memakai URL backend", async () => {
+    const f = vi.fn(async () => new Response(JSON.stringify({ status: "success", data: { month: "2026-11" } })));
+    vi.stubGlobal("fetch", f);
+    await adminAccountingSummary("2026-11");
+    expect((f.mock.calls as unknown[][])[0]?.[0]).toContain("/admin/accounting/summary?month=2026-11");
+    expect(adminAccountingExportUrl("2026-11")).toContain("/admin/accounting/export?month=2026-11");
   });
 });
