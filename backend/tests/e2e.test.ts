@@ -22,13 +22,19 @@ const app = createApp(pool);
 const XFF = `e2e-ip-${randomUUID()}`;
 const createdOrders: string[] = [];
 const createdCarts: string[] = [];
+let stockSnapshot: Array<{ id: string; stock_qty: string; reserved_qty: string }> = [];
 
-before(() => {
+before(async () => {
   process.env.ADMIN_USER = "admin";
   process.env.ADMIN_PASS_HASH = `${SALT}:${scryptSync(PASS, SALT, 64).toString("hex")}`;
+  stockSnapshot = (await pool.query<{ id: string; stock_qty: string; reserved_qty: string }>(
+    "SELECT i.id, i.stock_qty, i.reserved_qty FROM ingredients i JOIN recipe_items ri ON ri.ingredient_id = i.id WHERE ri.product_id = 'prod_pb_bar'",
+  )).rows;
+  await pool.query("UPDATE ingredients SET stock_qty = 10000, reserved_qty = 0 WHERE id = ANY($1::varchar[])", [stockSnapshot.map((row) => row.id)]);
 });
 
 after(async () => {
+  await pool.query("DELETE FROM stock_mutations WHERE ref_code = ANY($1::varchar[])", [createdOrders]);
   for (const id of createdOrders) {
     await pool.query("DELETE FROM order_items WHERE order_id = $1", [id]);
     await pool.query("DELETE FROM audit_logs WHERE detail::text LIKE $1", [`%${id}%`]);
@@ -37,6 +43,9 @@ after(async () => {
   for (const id of createdCarts) {
     await pool.query("DELETE FROM cart_items WHERE cart_id = $1", [id]);
     await pool.query("DELETE FROM carts WHERE id = $1", [id]);
+  }
+  for (const row of stockSnapshot) {
+    await pool.query("UPDATE ingredients SET stock_qty = $2, reserved_qty = $3 WHERE id = $1", [row.id, row.stock_qty, row.reserved_qty]);
   }
   await pool.query("DELETE FROM admin_sessions WHERE username = $1", ["admin"]);
   await pool.end();

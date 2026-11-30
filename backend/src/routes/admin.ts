@@ -6,6 +6,7 @@ import { productRepo } from "../repos/products.js";
 import { inventoryRepo } from "../repos/inventory.js";
 import { createSession, destroySession, isLocked, recordLogin, sessionUser, verifyPassword } from "../services/adminAuth.js";
 import { markPaid, settleParent } from "../services/orders.js";
+import { releaseOrder } from "../services/inventoryReservations.js";
 
 const loginSchema = z.object({ username: z.string().min(1).max(64), password: z.string().min(1).max(256) });
 // URL gambar: absolut http(s) ATAU path relatif-root (/images/...). Menolak
@@ -250,25 +251,32 @@ export function adminRoutes(pool: Pool): Hono<{ Variables: AdminVars }> {
     if (reason === null || reason.length < 3) {
       return c.json({ status: "error", code: "VALIDATION_ERROR", message: "Alasan pembatalan wajib diisi (min 3 karakter)" }, 400);
     }
-    const cur = await pool.query<{ status: string }>("SELECT status FROM orders WHERE unique_code = $1", [code]);
-    const status = cur.rows[0]?.status;
-    if (status === undefined) {
-      return c.json({ status: "error", code: "ORDER_NOT_FOUND", message: "Order tidak ditemukan" }, 404);
-    }
-    if (!CANCELLABLE.has(status)) {
-      return c.json({ status: "error", code: "INVALID_TRANSITION", message: "Pesanan dengan status ini tidak dapat dibatalkan" }, 409);
-    }
-    const upd = await pool.query<{ status: string }>(
-      "UPDATE orders SET status = 'cancelled', cancel_reason = $3, updated_at = CURRENT_TIMESTAMP WHERE unique_code = $1 AND status = $2 RETURNING status",
-      [code, status, reason],
-    );
-    if (upd.rowCount === 0) {
-      return c.json({ status: "error", code: "INVALID_TRANSITION", message: "Status berubah, muat ulang" }, 409);
-    }
-    await pool.query(
-      `INSERT INTO audit_logs (actor, action, detail) VALUES ($1, $2, $3)`,
-      [c.get("adminUser"), "cancel_order", JSON.stringify({ unique_code: code, from: status, to: "cancelled", reason })],
-    );
+    const cancelClient = await pool.connect();
+    try {
+      await cancelClient.query("BEGIN");
+      const current = (await cancelClient.query<{ id: string; status: string }>("SELECT id, status FROM orders WHERE unique_code = $1 FOR UPDATE", [code])).rows[0];
+      if (current === undefined) {
+        await cancelClient.query("ROLLBACK");
+        return c.json({ status: "error", code: "ORDER_NOT_FOUND", message: "Order tidak ditemukan" }, 404);
+      }
+      if (!CANCELLABLE.has(current.status)) {
+        await cancelClient.query("ROLLBACK");
+        return c.json({ status: "error", code: "INVALID_TRANSITION", message: "Pesanan dengan status ini tidak dapat dibatalkan" }, 409);
+      }
+      await cancelClient.query(
+        "UPDATE orders SET status = 'cancelled', cancel_reason = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1",
+        [current.id, reason],
+      );
+      await releaseOrder(cancelClient, current.id, "rollback_cancel", c.get("adminUser"));
+      await cancelClient.query(
+        `INSERT INTO audit_logs (actor, action, detail) VALUES ($1, $2, $3)`,
+        [c.get("adminUser"), "cancel_order", JSON.stringify({ unique_code: code, from: current.status, to: "cancelled", reason })],
+      );
+      await cancelClient.query("COMMIT");
+    } catch (error) {
+      try { await cancelClient.query("ROLLBACK"); } catch { /* koneksi mungkin rusak */ }
+      throw error;
+    } finally { cancelClient.release(); }
     return c.json({ status: "success", data: { status: "cancelled" } });
   });
 

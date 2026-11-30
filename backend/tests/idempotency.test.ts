@@ -1,4 +1,4 @@
-import { describe, it, after } from "node:test";
+import { describe, it, after, before } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { createApp } from "../src/app.js";
@@ -18,8 +18,17 @@ const XFF = `idem-ip-${randomUUID()}`;
 const createdOrders: string[] = [];
 const createdCarts: string[] = [];
 const createdKeys: Array<[string, string]> = [];
+let stockSnapshot: Array<{ id: string; stock_qty: string; reserved_qty: string }> = [];
+
+before(async () => {
+  stockSnapshot = (await pool.query<{ id: string; stock_qty: string; reserved_qty: string }>(
+    "SELECT i.id, i.stock_qty, i.reserved_qty FROM ingredients i JOIN recipe_items ri ON ri.ingredient_id = i.id WHERE ri.product_id = 'prod_pb_bar'",
+  )).rows;
+  await pool.query("UPDATE ingredients SET stock_qty = 10000, reserved_qty = 0 WHERE id = ANY($1::varchar[])", [stockSnapshot.map((row) => row.id)]);
+});
 
 after(async () => {
+  await pool.query("DELETE FROM stock_mutations WHERE ref_code = ANY($1::varchar[])", [createdOrders]);
   // Anak topup dulu (FK parent_code), baru induk (order_items ikut CASCADE).
   await pool.query("DELETE FROM orders WHERE parent_code IS NOT NULL AND parent_code IN (SELECT unique_code FROM orders WHERE id = ANY($1))", [createdOrders]);
   for (const id of createdOrders) {
@@ -29,6 +38,9 @@ after(async () => {
   for (const id of createdCarts) {
     await pool.query("DELETE FROM cart_items WHERE cart_id = $1", [id]);
     await pool.query("DELETE FROM carts WHERE id = $1", [id]);
+  }
+  for (const row of stockSnapshot) {
+    await pool.query("UPDATE ingredients SET stock_qty = $2, reserved_qty = $3 WHERE id = $1", [row.id, row.stock_qty, row.reserved_qty]);
   }
   for (const [ep, k] of createdKeys) {
     await pool.query("DELETE FROM idempotency_keys WHERE endpoint = $1 AND key = $2", [ep, k]);

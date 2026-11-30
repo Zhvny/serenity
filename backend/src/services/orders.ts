@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import type { DeliveryMethod, Order, OrderMode, OrderStatus } from "../types.js";
+import { consumeOrder, releaseOrder } from "./inventoryReservations.js";
 
 export function newCode(): string {
   // 128-bit crypto-random, hex uppercase (dipindah dari routes/qris.ts agar dipakai topup).
@@ -103,7 +104,10 @@ export async function markPaid(pool: Pool, code: string, paidAmount: number): Pr
     if (row === undefined || row.status !== "pending_payment") { await client.query("ROLLBACK"); return null; }
     const next = paidAmount >= row.total_amount ? "paid" : "underpaid";
     await client.query("UPDATE orders SET status = $2, paid_amount = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $1", [row.id, next, paidAmount]);
-    if (next === "paid") await assignPaymentQueue(client, row.id, new Date());
+    if (next === "paid") {
+      await consumeOrder(client, row.id);
+      await assignPaymentQueue(client, row.id, new Date());
+    }
     await client.query("COMMIT");
     return getOrder(pool, row.id);
   } catch (e) {
@@ -124,6 +128,7 @@ export async function settleParent(pool: Pool, code: string): Promise<SettleResu
     const children = await client.query<{ s: string }>("SELECT COALESCE(SUM(paid_amount), 0) AS s FROM orders WHERE parent_code = $1 AND status = 'paid'", [code]);
     if (Number(children.rows[0]?.s ?? 0) < remaining) { await client.query("ROLLBACK"); return "insufficient"; }
     await client.query("UPDATE orders SET status = 'paid', updated_at = CURRENT_TIMESTAMP WHERE id = $1", [parent.id]);
+    await consumeOrder(client, parent.id);
     await assignPaymentQueue(client, parent.id, new Date());
     await client.query("COMMIT");
     return "paid";
@@ -167,10 +172,23 @@ export async function listMine(pool: Pool, cartId: string, status?: string): Pro
 
 // Expire massal: pending_payment/underpaid yang updated_at-nya basi. Idempoten.
 export async function expireStale(pool: Pool, olderThanHours: number): Promise<number> {
-  const res = await pool.query(
-    "UPDATE orders SET status = 'expired', updated_at = CURRENT_TIMESTAMP WHERE status IN ('pending_payment','underpaid') AND updated_at < CURRENT_TIMESTAMP - ($1 || ' hours')::INTERVAL",
-    [String(olderThanHours)]);
-  return res.rowCount ?? 0;
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const stale = await client.query<{ id: string }>(
+      "SELECT id FROM orders WHERE status IN ('pending_payment','underpaid') AND updated_at < CURRENT_TIMESTAMP - ($1 || ' hours')::INTERVAL FOR UPDATE",
+      [String(olderThanHours)],
+    );
+    for (const row of stale.rows) {
+      await releaseOrder(client, row.id);
+      await client.query("UPDATE orders SET status = 'expired', updated_at = CURRENT_TIMESTAMP WHERE id = $1", [row.id]);
+    }
+    await client.query("COMMIT");
+    return stale.rows.length;
+  } catch (e) {
+    try { await client.query("ROLLBACK"); } catch { /* koneksi mungkin rusak */ }
+    throw e;
+  } finally { client.release(); }
 }
 
 export async function setStatus(pool: Pool, id: string, status: OrderStatus): Promise<Order | null> {
@@ -180,7 +198,12 @@ export async function setStatus(pool: Pool, id: string, status: OrderStatus): Pr
     const current = (await client.query<{ status: string }>("SELECT status FROM orders WHERE id = $1 FOR UPDATE", [id])).rows[0];
     if (current === undefined || current.status !== "pending_payment") { await client.query("ROLLBACK"); return getOrder(pool, id); }
     await client.query("UPDATE orders SET status = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1", [id, status]);
-    if (status === "paid") await assignPaymentQueue(client, id, new Date());
+    if (status === "paid") {
+      await consumeOrder(client, id);
+      await assignPaymentQueue(client, id, new Date());
+    } else if (status === "expired" || status === "failed") {
+      await releaseOrder(client, id);
+    }
     await client.query("COMMIT");
     return getOrder(pool, id);
   } catch (e) {

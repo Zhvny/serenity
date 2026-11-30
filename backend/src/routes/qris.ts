@@ -8,6 +8,7 @@ import { verifyTurnstile } from "../services/turnstile.js";
 import { claimIdem, completeIdem, idemKeyOf, releaseIdem } from "../services/idempotency.js";
 import { productRepo } from "../repos/products.js";
 import { cartIdOf, setCartCookie } from "./cart.js";
+import { ReservationError, reserveOrder } from "../services/inventoryReservations.js";
 
 // Anti-spam lapis-aplikasi (spec 2026-10-08): tunable tanpa migrasi.
 type CheckoutChoice = {
@@ -139,6 +140,7 @@ export function qrisRoutes(pool: Pool): Hono {
     }
     // unique_code crypto + retry bila bentrok UNIQUE (sangat jarang untuk 128-bit).
     let generated: { order_id: string; unique_code: string; qr_url: string; nominal: number } | null = null;
+    let reservationFailure: ReservationError | null = null;
     try {
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const code = newCode();
@@ -157,6 +159,7 @@ export function qrisRoutes(pool: Pool): Hono {
             [orderId, it.product_id, it.quantity, it.price],
           );
         }
+        await reserveOrder(client, orderId);
         // Kosongkan cart sesi agar tak dipesan ulang (atomik dalam transaksi yang sama).
         await client.query("DELETE FROM cart_items WHERE cart_id = $1", [cartId]);
         await client.query("UPDATE carts SET checkout_choice = NULL WHERE id = $1", [cartId]);
@@ -165,8 +168,12 @@ export function qrisRoutes(pool: Pool): Hono {
         generated = { order_id: orderId, unique_code: code, qr_url: qrUrl, nominal: total };
         break;
       } catch (e) {
-        await client.query("ROLLBACK");
+        try { await client.query("ROLLBACK"); } catch { /* koneksi mungkin rusak */ }
         client.release();
+        if (e instanceof ReservationError) {
+          reservationFailure = e;
+          break;
+        }
         // Konflik unique_code -> coba kode baru; error lain -> lempar ke onError.
         if (e instanceof Error && /unique/i.test(e.message)) continue;
         throw e;
@@ -177,6 +184,10 @@ export function qrisRoutes(pool: Pool): Hono {
       throw e;
     }
     if (generated === null) {
+      if (reservationFailure !== null) {
+        const failure = reservationFailure.failure;
+        return fail(409, failure.code, failure.code === "RECIPE_NOT_FOUND" ? "Resep produk belum lengkap" : "Stok tidak mencukupi");
+      }
       if (genKey !== null) await releaseIdem(pool, GEN_EP, genKey);
       return c.json({ status: "error", code: "CODE_COLLISION", message: "Gagal membuat kode" }, 500);
     }
