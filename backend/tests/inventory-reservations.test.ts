@@ -24,7 +24,7 @@ describe("inventory reservations", () => {
     const category = (await pool.query<{ id: string }>("SELECT id FROM categories LIMIT 1")).rows[0];
     assert.ok(category !== undefined);
     await pool.query("INSERT INTO products (id, name, category_id, price) VALUES ($1, $2, $3, 1000)", [productId, "Reservation test", category.id]);
-    await pool.query("INSERT INTO ingredients (id, name, unit, stock_qty) VALUES ($1, $2, 'pcs', 10)", [ingredientId, "Reservation test ingredient"]);
+    await pool.query("INSERT INTO ingredients (id, name, unit, stock_qty, cost_per_unit) VALUES ($1, $2, 'pcs', 10, 7.5)", [ingredientId, "Reservation test ingredient"]);
     await pool.query("INSERT INTO recipe_items (product_id, ingredient_id, quantity_required) VALUES ($1, $2, 2)", [productId, ingredientId]);
     await pool.query(
       "INSERT INTO orders (id, mode, total_amount, status, delivery_method, session_id, unique_code) VALUES ($1, 'instant', 1000, 'pending_payment', 'pickup', $2, $3)",
@@ -62,6 +62,8 @@ describe("inventory reservations", () => {
     assert.deepEqual(stock, { stock_qty: "10.00", reserved_qty: "0.00" });
     const reservation = await pool.query<{ state: string }>("SELECT state FROM order_ingredient_reservations WHERE order_id = $1", [orderId]);
     assert.equal(reservation.rows[0]?.state, "released");
+    const snapshot = await pool.query<{ unit_cost: string; cogs_amount: string }>("SELECT unit_cost, cogs_amount FROM order_ingredient_reservations WHERE order_id = $1", [orderId]);
+    assert.deepEqual(snapshot.rows[0], { unit_cost: "7.50", cogs_amount: "15.00" });
     const mutations = await pool.query<{ type: string; qty_delta: string }>("SELECT type, qty_delta FROM stock_mutations WHERE ref_code = $1 ORDER BY id", [orderId]);
     assert.deepEqual(mutations.rows, [
       { type: "reserve_order", qty_delta: "0.00" },

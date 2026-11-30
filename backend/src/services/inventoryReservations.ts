@@ -1,7 +1,7 @@
 import type { PoolClient } from "pg";
 
-type ReservationRow = { ingredient_id: string; quantity: string | number };
-type IngredientRow = { id: string; stock_qty: string | number; reserved_qty: string | number };
+type ReservationRow = { ingredient_id: string; quantity: string | number; unit_cost?: string | number; cogs_amount?: string | number };
+type IngredientRow = { id: string; stock_qty: string | number; reserved_qty: string | number; cost_per_unit: string | number };
 
 export type ReservationFailure =
   | { ok: false; code: "RECIPE_NOT_FOUND"; product_id: string }
@@ -55,7 +55,7 @@ export async function reserveOrder(client: PoolClient, orderId: string, actor = 
   if (needs.length === 0) return;
   const ids = needs.map((row) => row.ingredient_id);
   const locked = await client.query<IngredientRow>(
-    "SELECT id, stock_qty, reserved_qty FROM ingredients WHERE id = ANY($1::varchar[]) ORDER BY id FOR UPDATE", [ids],
+    "SELECT id, stock_qty, reserved_qty, cost_per_unit FROM ingredients WHERE id = ANY($1::varchar[]) ORDER BY id FOR UPDATE", [ids],
   );
   const byId = new Map(locked.rows.map((row) => [row.id, row]));
   for (const need of needs) {
@@ -65,10 +65,11 @@ export async function reserveOrder(client: PoolClient, orderId: string, actor = 
     }
   }
   for (const need of needs) {
+    const ingredient = byId.get(need.ingredient_id);
     await client.query(
-      `INSERT INTO order_ingredient_reservations (order_id, ingredient_id, quantity, state, expires_at)
-       VALUES ($1, $2, $3, 'reserved', CURRENT_TIMESTAMP + INTERVAL '2 hours')`,
-      [orderId, need.ingredient_id, need.quantity],
+      `INSERT INTO order_ingredient_reservations (order_id, ingredient_id, quantity, unit_cost, cogs_amount, state, expires_at)
+       VALUES ($1, $2, $3, $4, $5, 'reserved', CURRENT_TIMESTAMP + INTERVAL '2 hours')`,
+      [orderId, need.ingredient_id, need.quantity, Number(ingredient?.cost_per_unit ?? 0), Number(need.quantity) * Number(ingredient?.cost_per_unit ?? 0)],
     );
     await client.query("UPDATE ingredients SET reserved_qty = reserved_qty + $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1", [need.ingredient_id, need.quantity]);
     await mutation(client, need.ingredient_id, "reserve_order", 0, orderId, "reservasi order", actor);
