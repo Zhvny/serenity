@@ -58,6 +58,25 @@ describe("inventory admin routes", () => {
     assert.equal(invalid.status, 400);
   });
 
+  it("requires admin session for inventory reads", async () => {
+    const response = await createApp(pool).request("/api/v1/admin/ingredients", { headers: { "x-debug-key": "inventory-debug" } });
+    assert.equal(response.status, 401);
+    assert.equal(((await response.json()) as { code: string }).code, "UNAUTH");
+  });
+
+  it("rejects stock reduction below physical stock without changing it", async () => {
+    const before = (await pool.query<{ stock_qty: string }>("SELECT stock_qty FROM ingredients WHERE id = 'ing_olive_oil'")).rows[0]?.stock_qty;
+    const response = await createApp(pool).request("/api/v1/admin/ingredients/ing_olive_oil/adjust", {
+      method: "POST",
+      headers: { ...headers(), cookie: `admin_session=${session}; csrf_token=inventory-test-token` },
+      body: JSON.stringify({ qty_add: -1, cost_per_unit: 1, notes: "test insufficient" }),
+    });
+    assert.equal(response.status, 409);
+    assert.equal(((await response.json()) as { code: string }).code, "INSUFFICIENT_STOCK");
+    const after = (await pool.query<{ stock_qty: string }>("SELECT stock_qty FROM ingredients WHERE id = 'ing_olive_oil'")).rows[0]?.stock_qty;
+    assert.equal(after, before);
+  });
+
   it("reads and replaces an existing recipe", async () => {
     const app = createApp(pool);
     const route = "/api/v1/admin/products/samp_001/recipe";
@@ -74,5 +93,34 @@ describe("inventory admin routes", () => {
     assert.equal(replaced.status, 200);
     const result = (await replaced.json()) as { data: Array<{ ingredient_id: string }> };
     assert.equal(result.data.length, original.data.length);
+  });
+
+  it("rejects duplicate recipe ingredients before replacing", async () => {
+    const route = "/api/v1/admin/products/samp_001/recipe";
+    const before = await pool.query("SELECT ingredient_id, quantity_required FROM recipe_items WHERE product_id = 'samp_001' ORDER BY ingredient_id");
+    const ingredient = before.rows[0] as { ingredient_id: string; quantity_required: string };
+    const response = await createApp(pool).request(route, {
+      method: "PUT",
+      headers: { ...headers(), cookie: `admin_session=${session}; csrf_token=inventory-test-token` },
+      body: JSON.stringify({ items: [ingredient, ingredient] }),
+    });
+    assert.equal(response.status, 400);
+    assert.equal(((await response.json()) as { code: string }).code, "VALIDATION_ERROR");
+    const after = await pool.query("SELECT ingredient_id, quantity_required FROM recipe_items WHERE product_id = 'samp_001' ORDER BY ingredient_id");
+    assert.deepEqual(after.rows, before.rows);
+  });
+
+  it("rejects unknown recipe ingredient and preserves the current recipe", async () => {
+    const route = "/api/v1/admin/products/samp_001/recipe";
+    const before = await pool.query("SELECT ingredient_id, quantity_required FROM recipe_items WHERE product_id = 'samp_001' ORDER BY ingredient_id");
+    const response = await createApp(pool).request(route, {
+      method: "PUT",
+      headers: { ...headers(), cookie: `admin_session=${session}; csrf_token=inventory-test-token` },
+      body: JSON.stringify({ items: [{ ingredient_id: "ingredient_missing", quantity_required: 1 }] }),
+    });
+    assert.equal(response.status, 404);
+    assert.equal(((await response.json()) as { code: string }).code, "INGREDIENT_NOT_FOUND");
+    const after = await pool.query("SELECT ingredient_id, quantity_required FROM recipe_items WHERE product_id = 'samp_001' ORDER BY ingredient_id");
+    assert.deepEqual(after.rows, before.rows);
   });
 });
