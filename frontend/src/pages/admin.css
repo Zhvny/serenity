@@ -76,6 +76,13 @@
   border-color: var(--error);
 }
 
+.admin-btn[href] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  text-decoration: none;
+}
+
 .admin-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
@@ -237,6 +244,7 @@
 .recipe-row { border: 1px solid var(--hairline); border-radius: var(--r-md); padding: var(--sp-md); }
 .recipe-row > label { display: block; margin-bottom: var(--sp-xs); }
 .recipe-row select { min-height: 36px; border: 1px solid var(--hairline); border-radius: var(--r-sm); padding: var(--sp-sm) var(--sp-md); font: inherit; background: var(--canvas); color: var(--ink); width: 100%; }
+.admin-finance-metric strong { font-size: 20px; }
 .recipe-qty { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: var(--sp-sm); }
 .recipe-qty input { min-width: 0; }
 @media (max-width: 700px) { .inventory-layout { grid-template-columns: 1fr; } .inventory-list-section { grid-column: auto; } .recipe-qty { grid-template-columns: 1fr auto; } .recipe-qty .admin-btn { grid-column: 1 / -1; } }

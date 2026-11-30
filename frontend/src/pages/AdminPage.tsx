@@ -26,22 +26,36 @@ import {
   adminAdjustIngredient,
   adminGetRecipe,
   adminReplaceRecipe,
+  adminListExpenses,
+  adminCreateExpense,
+  adminVoidExpense,
+  adminAccountingSummary,
+  adminAccountingExportUrl,
   type Product,
   type AdminPost,
   type PendingOrder,
   type OrderDetail,
   type Ingredient,
+  type AdminExpense,
+  type AdminExpenseInput,
+  type AccountingSummary,
 } from "../services/api.ts";
 import { rupiah } from "../utils/format.ts";
 import { queueNo } from "../utils/queue.ts";
 import "./admin.css";
+import { AdminFinancePanel } from "../components/AdminFinancePanel.tsx";
 
 type Form = { id: string; name: string; category_id: string; price: number; tagsInput: string; nameEn: string; descEn: string };
 const EMPTY: Form = { id: "", name: "", category_id: "cat_food", price: 0, tagsInput: "", nameEn: "", descEn: "" };
-type Tab = "orders" | "products" | "posts" | "stock" | "recipes";
+type Tab = "orders" | "products" | "posts" | "stock" | "recipes" | "finance";
 type IngredientForm = { id: string; name: string; unit: Ingredient["unit"]; minThreshold: string; costPerUnit: string };
 type RecipeDraft = { ingredient_id: string; quantity_required: string };
 const EMPTY_INGREDIENT: IngredientForm = { id: "", name: "", unit: "gram", minThreshold: "0", costPerUnit: "0" };
+
+function currentMonth(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+}
 
 function useDesktop(): boolean {
   const [desktop, setDesktop] = useState(() =>
@@ -127,6 +141,13 @@ export function AdminPage() {
   const [recipeLoadError, setRecipeLoadError] = useState("");
   const [recipeError, setRecipeError] = useState("");
   const [recipeMsg, setRecipeMsg] = useState("");
+  const [financeMonth, setFinanceMonth] = useState(currentMonth);
+  const [financeSummary, setFinanceSummary] = useState<AccountingSummary | null>(null);
+  const [expenses, setExpenses] = useState<AdminExpense[]>([]);
+  const [financeLoading, setFinanceLoading] = useState(false);
+  const [financeError, setFinanceError] = useState("");
+  const [financeMsg, setFinanceMsg] = useState("");
+  const [includeVoided, setIncludeVoided] = useState(false);
   const desktop = useDesktop();
   const formRef = useRef<HTMLElement>(null);
 
@@ -217,6 +238,28 @@ export function AdminPage() {
     if (recipeProductId !== "") void refreshRecipe(recipeProductId);
   }, [tab, loggedIn, recipeProductId]);
 
+  async function refreshFinance(): Promise<void> {
+    setFinanceLoading(true);
+    setFinanceError("");
+    try {
+      const [nextSummary, nextExpenses] = await Promise.all([
+        adminAccountingSummary(financeMonth),
+        adminListExpenses(financeMonth, includeVoided),
+      ]);
+      setFinanceSummary(nextSummary);
+      setExpenses(nextExpenses);
+    } catch (e: unknown) {
+      if (e instanceof ApiError && e.code === "UNAUTH") { setLoggedIn(false); return; }
+      setFinanceError(e instanceof Error ? e.message : "Gagal memuat keuangan");
+    } finally { setFinanceLoading(false); }
+  }
+
+  useEffect(() => {
+    if (!loggedIn || tab !== "finance") return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- fetch state belongs to finance tab/period
+    void refreshFinance();
+  }, [tab, loggedIn, financeMonth, includeVoided]);
+
   async function handleLogin(username: string, password: string): Promise<void> {
     await adminLogin(username, password);
     await refresh();
@@ -276,6 +319,30 @@ export function AdminPage() {
       if (e instanceof ApiError && e.code === "UNAUTH") { setLoggedIn(false); return; }
       setRecipeError(e instanceof Error ? e.message : "Gagal menyimpan resep");
     } finally { setRecipeSaving(false); }
+  }
+
+  async function handleCreateExpense(input: AdminExpenseInput): Promise<void> {
+    setFinanceMsg(""); setFinanceError("");
+    try {
+      await adminCreateExpense(input);
+      setFinanceMsg("Pengeluaran tersimpan.");
+      await refreshFinance();
+    } catch (e: unknown) {
+      if (e instanceof ApiError && e.code === "UNAUTH") { setLoggedIn(false); return; }
+      setFinanceError(e instanceof Error ? e.message : "Gagal menyimpan pengeluaran");
+    }
+  }
+
+  async function handleVoidExpense(id: string, reason: string): Promise<void> {
+    setFinanceMsg(""); setFinanceError("");
+    try {
+      await adminVoidExpense(id, reason);
+      setFinanceMsg("Pengeluaran dibatalkan.");
+      await refreshFinance();
+    } catch (e: unknown) {
+      if (e instanceof ApiError && e.code === "UNAUTH") { setLoggedIn(false); return; }
+      setFinanceError(e instanceof Error ? e.message : "Gagal membatalkan pengeluaran");
+    }
   }
 
   function startEdit(p: Product): void {
@@ -457,6 +524,7 @@ export function AdminPage() {
         <button type="button" className={tab === "orders" ? "admin-tab admin-tab--active" : "admin-tab"} aria-pressed={tab === "orders"} onClick={() => setTab("orders")}>Pesanan</button>
         <button type="button" className={tab === "products" ? "admin-tab admin-tab--active" : "admin-tab"} aria-pressed={tab === "products"} onClick={() => setTab("products")}>Produk</button>
         <button type="button" className={tab === "stock" ? "admin-tab admin-tab--active" : "admin-tab"} aria-pressed={tab === "stock"} onClick={() => setTab("stock")}>Stok</button>
+        <button type="button" className={tab === "finance" ? "admin-tab admin-tab--active" : "admin-tab"} aria-pressed={tab === "finance"} onClick={() => setTab("finance")}>Keuangan</button>
         <button type="button" className={tab === "recipes" ? "admin-tab admin-tab--active" : "admin-tab"} aria-pressed={tab === "recipes"} onClick={() => { setRecipeProductId(products[0]?.id ?? ""); setTab("recipes"); }}>Resep</button>
         <button type="button" className={tab === "posts" ? "admin-tab admin-tab--active" : "admin-tab"} aria-pressed={tab === "posts"} onClick={() => setTab("posts")}>Post</button>
       </nav>
@@ -719,6 +787,22 @@ export function AdminPage() {
             {recipeError !== "" ? <p className="admin-error" role="alert">{recipeError}</p> : null}{recipeMsg !== "" ? <p className="admin-success" role="status" aria-live="polite">{recipeMsg}</p> : null}
           </form>}
         </section>
+      ) : tab === "finance" ? (
+        <AdminFinancePanel
+          month={financeMonth}
+          onMonthChange={setFinanceMonth}
+          summary={financeSummary}
+          expenses={expenses}
+          loading={financeLoading}
+          error={financeError}
+          message={financeMsg}
+          includeVoided={includeVoided}
+          onIncludeVoidedChange={setIncludeVoided}
+          onRefresh={() => void refreshFinance()}
+          onCreate={handleCreateExpense}
+          onVoid={handleVoidExpense}
+          exportUrl={adminAccountingExportUrl(financeMonth)}
+        />
       ) : (
         <div className="admin-orders">
           <section className="admin-section">
