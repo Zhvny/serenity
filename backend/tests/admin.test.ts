@@ -4,7 +4,7 @@ import { scryptSync, randomUUID } from "node:crypto";
 import { createApp } from "../src/app.js";
 import { createPool } from "../src/db/pool.js";
 import { getRedis, closeRedis } from "../src/db/redis.js";
-import { assertAdminConfig } from "../src/services/adminAuth.js";
+import { assertAdminConfig, assertInternalKeyConfig } from "../src/services/adminAuth.js";
 
 const SALT = "testsalt12345678";
 const PASS = "benar123";
@@ -52,6 +52,31 @@ describe("assertAdminConfig (fail-fast)", () => {
   });
   it("format benar -> tidak throw", () => {
     assert.doesNotThrow(() => assertAdminConfig());
+  });
+});
+
+describe("assertInternalKeyConfig (fail-fast di non-development)", () => {
+  it("default -> throw di production", () => {
+    const savedEnv = process.env.ENV;
+    const savedKey = process.env.INTERNAL_KEY;
+    process.env.ENV = "production";
+    process.env.INTERNAL_KEY = "dev-internal-key";
+    try { assert.throws(() => assertInternalKeyConfig(), /INTERNAL_KEY wajib/); }
+    finally {
+      if (savedEnv === undefined) delete process.env.ENV; else process.env.ENV = savedEnv;
+      if (savedKey === undefined) delete process.env.INTERNAL_KEY; else process.env.INTERNAL_KEY = savedKey;
+    }
+  });
+  it("default -> tidak throw di development", () => {
+    const savedEnv = process.env.ENV;
+    const savedKey = process.env.INTERNAL_KEY;
+    process.env.ENV = "development";
+    process.env.INTERNAL_KEY = "dev-internal-key";
+    try { assert.doesNotThrow(() => assertInternalKeyConfig()); }
+    finally {
+      if (savedEnv === undefined) delete process.env.ENV; else process.env.ENV = savedEnv;
+      if (savedKey === undefined) delete process.env.INTERNAL_KEY; else process.env.INTERNAL_KEY = savedKey;
+    }
   });
 });
 

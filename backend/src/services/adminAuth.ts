@@ -5,6 +5,19 @@ import type { Pool } from "pg";
 // Session + lockout DB-backed (migrasi 006_admin_sessions.sql).
 export const SESSION_TTL = 12 * 3600_000;
 
+const DEV_INTERNAL_KEY = "dev-internal-key";
+
+export function assertInternalKeyConfig(): void {
+  const key = process.env.INTERNAL_KEY ?? "";
+  const environment = process.env.ENV ?? process.env.NODE_ENV ?? "development";
+  if (environment !== "development" && (key === "" || key === DEV_INTERNAL_KEY)) {
+    throw new Error("INTERNAL_KEY wajib di-set ke nilai non-default di luar development");
+  }
+  if (environment === "development" && (key === "" || key === DEV_INTERNAL_KEY)) {
+    console.warn("INTERNAL_KEY kosong/default: endpoint internal hanya untuk development lokal");
+  }
+}
+
 // Fail-fast saat boot bila konfig admin tak valid (format salt:hexhash).
 export function assertAdminConfig(): void {
   const user = process.env.ADMIN_USER ?? "";
