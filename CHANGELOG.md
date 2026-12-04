@@ -18,6 +18,7 @@ Format berdasarkan [Keep a Changelog](https://keepachangelog.com/en/1.0.0/):
 ### Security
 - Memperbarui `@hono/node-server` ke `2.1.11`; `npm audit` backend dan frontend bersih.
 - Backend kini menolak `INTERNAL_KEY` kosong/default di luar development dan memberi warning eksplisit saat development lokal.
+- Rate-limit dan Turnstile memakai IP koneksi di luar development/test; `X-Forwarded-For` hanya dipercaya saat `TRUST_PROXY=true`. Hash kredensial admin test dihapus dari workflow CI.
 - Stage 3 memperbaiki double-count revenue parent/top-up, mengatomikkan audit payment dengan ledger, dan memperketat evidence URL ke HTTPS/path lokal; temuan legacy dicatat di `docs/security-stage-3-accounting-review.md`.
 
 ### Changed

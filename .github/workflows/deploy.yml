@@ -56,8 +56,6 @@ jobs:
       FRONTEND_ORIGIN: http://localhost:5173
       QUASI_STATIC_QR_URL: https://qr.test/static
       ADMIN_USER: admin
-      # Hash scrypt nyata (password 'benar123', salt 'testsalt12345678') agar assertAdminConfig lulus.
-      ADMIN_PASS_HASH: testsalt12345678:cd0a979273bc96d883b17c1b922fd047b59a2377f8b864876cbb29804a4004e72eb4423da1d3b24ec2bf0762df1ce54341a515ed580251da94b4845827c2f78f
       INTERNAL_KEY: ci-internal-key
     steps:
       - uses: actions/checkout@v4

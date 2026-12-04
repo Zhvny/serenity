@@ -9,6 +9,7 @@ import { claimIdem, completeIdem, idemKeyOf, releaseIdem } from "../services/ide
 import { productRepo } from "../repos/products.js";
 import { cartIdOf, setCartCookie } from "./cart.js";
 import { ReservationError, reserveOrder } from "../services/inventoryReservations.js";
+import { requestIp } from "../middleware/security.js";
 
 // Anti-spam lapis-aplikasi (spec 2026-10-08): tunable tanpa migrasi.
 type CheckoutChoice = {
@@ -108,7 +109,7 @@ export function qrisRoutes(pool: Pool): Hono {
       return fail(429, "RATE_LIMITED", "Terlalu banyak permintaan");
     }
     // Turnstile: token invalid/basi/duplikat -> tolak; CF tak terjangkau -> fail-open (ter-log di service).
-    const verdict = await verifyTurnstile(body.turnstile_token, c.req.header("x-forwarded-for")?.split(",")[0]?.trim());
+    const verdict = await verifyTurnstile(body.turnstile_token, requestIp(c));
     if (verdict.ok === false) {
       return fail(403, "TURNSTILE_FAILED", "Verifikasi gagal");
     }

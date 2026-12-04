@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
-import { tieredRateLimit, memRateCount } from "../src/middleware/security.js";
+import { tieredRateLimit, memRateCount, clientIp } from "../src/middleware/security.js";
 
 function app() {
   const a = new Hono();
@@ -34,6 +34,18 @@ describe("tieredRateLimit fallback memori (F2)", () => {
       assert.equal(body.code, "RATE_LIMITED");
     } finally {
       if (prev === undefined) delete process.env.RATE_LIMIT_STORE; else process.env.RATE_LIMIT_STORE = prev;
+    }
+  });
+  it("production memakai IP koneksi, bukan X-Forwarded-For, tanpa TRUST_PROXY", () => {
+    const environment = process.env.ENV;
+    const trustProxy = process.env.TRUST_PROXY;
+    process.env.ENV = "production";
+    delete process.env.TRUST_PROXY;
+    try {
+      assert.equal(clientIp("203.0.113.10, 10.0.0.1", "10.0.0.1"), "10.0.0.1");
+    } finally {
+      if (environment === undefined) delete process.env.ENV; else process.env.ENV = environment;
+      if (trustProxy === undefined) delete process.env.TRUST_PROXY; else process.env.TRUST_PROXY = trustProxy;
     }
   });
 });

@@ -1,6 +1,8 @@
 import type { MiddlewareHandler } from "hono";
+import type { Context } from "hono";
 import { cors } from "hono/cors";
 import { logger } from "hono/logger";
+import { getConnInfo } from "@hono/node-server/conninfo";
 import { getRedis } from "../db/redis.js";
 
 export function corsMw(): MiddlewareHandler {
@@ -46,12 +48,27 @@ export function memRateCount(key: string): number {
   return e.n;
 }
 
-function clientIp(xff: string | undefined): string {
-  // ponytail: pakai first-hop x-forwarded-for untuk dev; di prod (Azure Container Apps)
-  // ganti ke IP koneksi tepercaya agar header tak bisa dipalsukan untuk bypass limit.
-  if (xff === undefined || xff === "") return "local";
-  const first = xff.split(",")[0];
-  return first.trim();
+function firstForwardedIp(xff: string | undefined): string | undefined {
+  const first = xff?.split(",")[0]?.trim();
+  return first === undefined || first === "" ? undefined : first;
+}
+
+export function clientIp(xff: string | undefined, remoteIp = "local"): string {
+  const environment = process.env.ENV ?? process.env.NODE_ENV ?? "development";
+  if (environment !== "development" && environment !== "test" && process.env.TRUST_PROXY !== "true") return remoteIp;
+  const first = firstForwardedIp(xff);
+  if (first === undefined) return remoteIp;
+  return first;
+}
+
+export function requestIp(c: Context): string {
+  let remoteIp = "local";
+  try {
+    remoteIp = getConnInfo(c).remote.address ?? remoteIp;
+  } catch {
+    // Hono's in-memory test adapter has no Node socket.
+  }
+  return clientIp(c.req.header("x-forwarded-for"), remoteIp);
 }
 
 // Rate-limit per IP per tier method (storage Redis bersama agar konsisten lintas replica).
@@ -61,7 +78,7 @@ export function tieredRateLimit(): MiddlewareHandler {
     const method = c.req.method;
     const limit = LIMITS[method];
     if (limit === undefined) return next();
-    const ip = clientIp(c.req.header("x-forwarded-for"));
+    const ip = requestIp(c);
     const key = `rl:${method}:${ip}`;
     let count: number;
     if (process.env.RATE_LIMIT_STORE === "memory") {
