@@ -1,19 +1,19 @@
 # API.md — Dokumentasi Endpoint Lengkap
 
-> **Status (2026-10-04):** Stack **Node 22 + Hono + TypeScript**, DB PostgreSQL 15 + Redis, pembayaran **QRIS semi-otomatis**. **iPaymu/Midtrans dicabut total** — tidak ada `/payment/create`, webhook, signature, `transaction_token`, atau `midtrans_transaction_id` di code. Ditulis dari code (`backend/src/routes/*`, `backend/src/app.ts`); bila ragu, code menang.
+> **Status (`feature/stage-2-3-hardening` @ `b9a25e1`):** Stack **Node 22 + Hono + TypeScript**, DB PostgreSQL 15 + Redis, pembayaran **QRIS semi-otomatis**. **iPaymu/Midtrans dicabut total** dan **`POST /orders` dihapus** (satu-satunya jalur pembuatan order adalah `POST /orders/generate-code`). Catatan batas rilis: baseline produksi `a8370de` menjalankan migrasi `001–031` tanpa endpoint Stage 2–3 (`/admin/ingredients*`, `/admin/products/:id/recipe`, `/admin/expenses*`, `/admin/accounting/*`). Ditulis dari code (`backend/src/routes/*`, `backend/src/app.ts`); bila ragu, code menang.
 
 Base URL: `http://localhost:3000/api/v1` (pengembangan) atau domain produksi.
 
-Semua respons memakai amplop `{status:"success",data}` atau `{status:"error",code,message}` (pesan Indonesia). Tidak ada pagination (`meta`) di endpoint mana pun. Tidak ada `204` — hapus mengembalikan `200 {removed:true}`.
+Semua respons memakai amplop `{status:"success",data}` atau `{status:"error",code,message}` (pesan Indonesia). Tidak ada pagination (`meta`) di endpoint mana pun (kecuali ekspor CSV akuntansi). Tidak ada `204` — hapus mengembalikan `200 {removed:true}`.
 
 ---
 
 ## 1. Autentikasi & batas
 
-- **Sesi pembeli = cookie `cart_id`** (`HttpOnly; SameSite=Lax; Path=/`). Diterbitkan otomatis saat `POST /cart/add`, `PUT /preferences`, atau `POST /posts/:id/view` bila belum ada. Riwayat/detail/thanks/top-up terikat sesi ini (ADR-0001): sesi lain → `404 ORDER_NOT_FOUND` seragam.
-- **Admin = cookie `admin_session`** (12 jam) via `POST /admin/login`. Semua mutasi `/admin/*` wajib CSRF double-submit (`csrf_token` cookie + header `x-csrf-token`, dicek `GET /csrf`) + header `Origin`.
-- **Internal** (`PUT /orders/:order_id/status`, `POST /internal/expire`): header `x-internal-key` = `INTERNAL_KEY`, selain itu `403 INTERNAL_ONLY`.
-- **Rate-limit** per IP per 60 detik: `GET` 60, `POST` 20, `PUT` 10, `DELETE` 10 → `429 RATE_LIMITED`.
+- **Sesi pembeli = cookie `cart_id`** (`HttpOnly; SameSite=None; Secure; Path=/; Max-Age=7776000` / 90 hari) dan/atau header `x-cart-id` (`[0-9a-fA-F-]{16,64}`). Diterbitkan otomatis saat `POST /cart/add` atau `PUT /preferences` (serta `POST /posts/:id/view` bila belum ada). Riwayat/detail/thanks/top-up terikat sesi ini (ADR-0001): sesi lain → `404 ORDER_NOT_FOUND` (atau `404 NOT_FOUND` pada `/thanks`), sedangkan `GET /orders/mine` tanpa sesi mengembalikan `200 []`.
+- **Admin = cookie `admin_session`** (`HttpOnly; SameSite=None; Secure; Path=/`, 12 jam) via `POST /admin/login`. Semua mutasi `/admin/*` wajib CSRF double-submit (`csrf_token` cookie `SameSite=None; Secure; Path=/` + header `x-csrf-token`, diambil dari `GET /csrf`) + header `Origin`. Mutasi publik juga melewati `originMw()` global.
+- **Internal** (`PUT /orders/:order_id/status`, `POST /internal/expire`): header `x-internal-key` = `INTERNAL_KEY`, selain itu `403 INTERNAL_ONLY`. (`x-debug-key` memakai `INTERNAL_KEY` untuk menyertakan `debug` pada respons `500`.)
+- **Rate-limit** per IP per 60 detik: `GET` 120, `POST` 20, `PUT` 10, `DELETE` 10 → `429 RATE_LIMITED` (Redis `rl:<METHOD>:<IP>` dengan fallback memori per-replika `memRateCount`, atau `RATE_LIMIT_STORE=memory`). Di luar `development`/`test`, IP memakai socket remote kecuali `TRUST_PROXY=true`.
 
 ---
 
@@ -50,7 +50,7 @@ Semua memakai cookie `cart_id`.
 #### `POST /cart/add`
 - **Body**: `{product_id, quantity 1–10, note? ≤200}`.
 - Menerbitkan `cart_id` bila belum ada. Produk tak ada → `404 PRODUCT_NOT_FOUND`.
-- **Response 200**: `{"status":"success","data":{item_id,product_id,quantity,note}}` (tanpa harga).
+- **Response 200**: `{"status":"success","data":{item_id,product_id,quantity,note,cart_id}}` (tanpa harga).
 
 #### `GET /cart`
 - **Response 200**: `{"status":"success","data":[{item_id,product_id,quantity,note}]}` (array telanjang; kosong → `[]`).
@@ -62,22 +62,19 @@ Semua memakai cookie `cart_id`.
 - **Response 200**: `{"status":"success","data":{"removed":true}}`. Tak ada → `404 CART_ITEM_NOT_FOUND`.
 
 #### `POST /cart/checkout`
-- **Body**: `{mode:"instant"|"scheduled", scheduled_at? ISO-offset, delivery_method:"pickup"|"delivery" (default pickup), delivery_address?, delivery_lat? -90..90, delivery_lng? -180..180}`.
-- Aturan: `instant` + `scheduled_at` → `400 INVALID_SCHEDULE`; `scheduled` wajib ISO masa depan **≥24 jam** → `400 INVALID_SCHEDULE`; `delivery` wajib alamat 10–500 karakter, `pickup` alamat harus null → `400 INVALID_ADDRESS`.
-- **Response 200**: `{mode, delivery_method, delivery_address, delivery_lat, delivery_lng, items}` (pratinjau; belum membuat order).
+- **Body**: `{mode:"instant"|"scheduled", scheduled_at? ISO-offset, delivery_method:"pickup"|"delivery" (default pickup), delivery_address?, delivery_lat? -90..90, delivery_lng? -180..180, customer_name? ≤200, customer_phone? ≤40}`.
+- Aturan: `instant` + `scheduled_at` → `400 INVALID_SCHEDULE`; `scheduled` wajib ISO masa depan (`Date.parse > Date.now()`) → `400 INVALID_SCHEDULE`; `delivery` wajib alamat 10–500 karakter, `pickup` alamat harus null → `400 INVALID_ADDRESS`; bila `customer_name`/`customer_phone` diisi dan tak valid → `400 INVALID_CONTACT`. Pilihan disimpan ke `carts.checkout_choice` untuk dipakai `POST /orders/generate-code`.
+- **Response 200**: `{mode, delivery_method, delivery_address, delivery_lat, delivery_lng, items}`.
 
 ---
 
 ### 2.3 Order
 
-#### `POST /orders`
-- **Body**: `{items:[{product_id, quantity 1–10}] (tanpa `note` — selalu NULL), mode, scheduled_at?, delivery_method?, delivery_address?}`. Aturan jadwal/alamat sama seperti checkout. Total dihitung ulang server dari harga produk aktif.
-- Produk tak ada → `404 PRODUCT_NOT_FOUND`.
-- **Response 200**: `{order_id:"HP-YYMMDD-NNNN", items:[{item_id,product_id,quantity,note:null}], mode, scheduled_at, total_amount, paid_amount:null, status:"pending_payment", delivery_method, delivery_address, parent_code:null, donation_consent:false}`.
+> `POST /orders` (legacy) **telah dihapus**. Order hanya dibuat melalui `POST /orders/generate-code` (checkout + Turnstile + throttle).
 
 #### `GET /orders/mine?status=`
-- Wajib cookie `cart_id` (tanpa cookie → `404 ORDER_NOT_FOUND`). `status` opsional; bila diisi harus salah satu `pending_payment|paid|underpaid|expired|failed|cancelled|preparing|ready|done`, selain itu `400 INVALID_STATUS`.
-- Item: `{id, unique_code, ..., items:[{product_id,name,name_en,quantity}]}`.
+- Terikat sesi `cart_id` / `x-cart-id`; tanpa sesi mengembalikan `200 []` (bukan 404). `status` opsional; bila diisi harus salah satu `pending_payment|paid|underpaid|expired|failed|cancelled|preparing|ready|done`, selain itu `400 INVALID_STATUS`.
+- Item: `{id, unique_code, mode, scheduled_at, total_amount, paid_amount, status, delivery_method, delivery_fee, parent_code, donation_consent, created_at, paid_at, queue_date, queue_no, cancel_reason, delivery_receipt_url, items:[{product_id,name,name_en,quantity}]}` (tanpa `delivery_address`).
 
 #### `GET /orders/:order_id`
 - Hanya pemilik sesi (`session_id == cart_id`), selain itu `404 ORDER_NOT_FOUND`. `delivery_address` **tidak** dikembalikan (PII tulis-saja).
@@ -86,6 +83,7 @@ Semua memakai cookie `cart_id`.
 - Header `x-internal-key`. **Body**: `{status: "paid"|"failed"|"expired"}`.
 
 #### `POST /orders/:code/topup`
+- Mendukung header opsional `Idempotency-Key` (`409 IDEMPOTENT_RETRY` bila masih diproses).
 - Anak top-up untuk order `underpaid` level pertama (nominal = sisa). Syarat gagal → `404 ORDER_NOT_FOUND` (bukan pemilik) atau `409 INVALID_TOPUP` (bukan underpaid / sudah punya anak berjalan / sisa ≤ 0). Aktivitas me-reset jam expire parent.
 - **Response 200**: `{order_id, unique_code, qr_url, nominal}`. Tabrakan kode → `500 CODE_COLLISION`.
 
@@ -94,13 +92,15 @@ Semua memakai cookie `cart_id`.
 ### 2.4 QRIS
 
 #### `POST /orders/generate-code`
-- **Body**: `{donation_consent?: boolean}` (default false; overpay = donasi).
-- Wajib `cart_id`: tanpa cookie → `400 NO_CART`; cart kosong → `400 CART_EMPTY`; total ≤ 0 → `400 INVALID_AMOUNT`. Nominal otoritatif dari cart sesi; cart dikosongkan dalam transaksi yang sama.
+- Mendukung header opsional `Idempotency-Key` (`409 IDEMPOTENT_RETRY` bila masih diproses).
+- **Body**: `{donation_consent?: boolean (default false), turnstile_token: string (1–2048), website?: string (honeypot, harus "")}`.
+- Proteksi anti-spam: honeypot `website !== ""` atau verifikasi Turnstile gagal → `403 TURNSTILE_FAILED`; throttle per sesi (`MAX_PENDING_PER_SESSION=3`, `MIN_INTERVAL_MS=30000`) & global (`GENERATE_GLOBAL_PER_MIN`, default `30`/menit) → `429 RATE_LIMITED`.
+- Wajib `cart_id`: tanpa sesi → `400 NO_CART`; cart kosong → `400 CART_EMPTY`; total ≤ 0 → `400 INVALID_AMOUNT`; resep belum lengkap → `409 RECIPE_NOT_FOUND`; stok tidak cukup → `409 INSUFFICIENT_STOCK` (Stage 2, branch `b9a25e1`). Nominal otoritatif dari cart sesi, membaca `carts.checkout_choice`, menyimpan `order_items.price_at_order`, mereservasi bahan, lalu mengosongkan `cart_items` & `checkout_choice` dalam satu transaksi.
 - **Response 200**: `{order_id, unique_code:"ORD-…", qr_url, nominal}`.
 
 #### `GET /thanks?ref=`
-- Wajib `ref` + cookie pemilik, selain itu `404 NOT_FOUND` seragam.
-- **Response 200**: `{unique_code, nominal, paid_amount, donation_consent, qr_url, status}` (tanpa alamat/nama).
+- Wajib `ref` + sesi pemilik, selain itu `404 NOT_FOUND` seragam.
+- **Response 200**: `{order_id, unique_code, nominal, paid_amount, paid_at, queue_date, queue_no, donation_consent, qr_url, status, mode, scheduled_at, delivery_method, delivery_address, delivery_fee, delivery_receipt_url, cancel_reason}`.
 
 ---
 
@@ -142,26 +142,36 @@ Kebutuhan: `diet|muscle|diabetes|allergy_free|low_sugar`.
 ### 2.7 Admin (`/api/v1/admin`, cookie `admin_session` + CSRF)
 
 #### `POST /admin/login` / `POST /admin/logout`
-- Body login `{username,password}`. Salah → `401 INVALID_CREDS`; terkunci sementara → `429 LOCKED`.
+- Body login `{username,password}`. Salah maupun terkunci sementara (≥5 gagal dalam 15 menit) → `401 INVALID_CREDS` seragam (anti-oracle).
 
 #### Produk
 - `GET /admin/products` → semua (aktif + nonaktif).
-- `POST /admin/products` `{id,name,category_id,price 1–10jt,tags?,image_url?,description?}`.
-- `PUT /admin/products/:id` (tidak ada → `404 PRODUCT_NOT_FOUND`).
+- `POST /admin/products` `{id,name,category_id,price 1–10jt,tags?,image_url?,description?,name_en?,description_en?}`.
+- `PUT /admin/products/:id` (skema tanpa `id`; tidak ada → `404 PRODUCT_NOT_FOUND`).
 - `POST /admin/products/:id/deactivate|reactivate`.
 
-#### Pesanan
-- `GET /admin/orders?status=` (default `pending_payment`; allowed: `pending_payment|paid|underpaid|expired|failed|cancelled|preparing|ready|done`, selain itu `400 INVALID_STATUS`). Tanpa PII alamat. Maks 200.
-- `GET /admin/orders/:code` → order + `items[]` + alamat bila delivery (PII, hanya di detail) + `settle_info: {sisa, anak_lunas, bisa} | null` (hanya untuk `underpaid` ber-`paid_amount`; syarat tombol Lunaskan).
-- `POST /admin/orders/:code/advance` — maju-ketat `paid→preparing→ready→done`; lompat/mundur/tak dikenal → `409 INVALID_TRANSITION`.
-- `POST /admin/orders/:code/mark-paid` `{paid_amount ≥1}` — hanya dari `pending_payment`; kurang → `underpaid`, cukup/lebih → `paid`. Idempoten (klik ganda = 1 transisi). Respons `{paid,changed,status}`.
-- `POST /admin/orders/:code/settle-parent` — lunaskan parent `underpaid` manual; syarat anak lunas menutup sisa, selain itu `409 INVALID_SETTLE`.
+#### Bahan & Resep *(Stage 2 — branch `b9a25e1`, belum ada di baseline produksi `a8370de`)*
+- `GET /admin/ingredients` → daftar bahan (`id, name, unit, stock_qty, reserved_qty, available_qty, min_threshold, cost_per_unit`).
+- `POST /admin/ingredients` `{id, name, unit:"gram"|"ml"|"pcs", min_threshold, cost_per_unit}` → **`201`** dengan data bahan.
+- `PUT /admin/ingredients/:id` `{name, unit, min_threshold, cost_per_unit}` → `200` / `404 INGREDIENT_NOT_FOUND`.
+- `POST /admin/ingredients/:id/adjust` `{qty_add (≠0), cost_per_unit, notes}` → `200` / `404 INGREDIENT_NOT_FOUND` / `409 INSUFFICIENT_STOCK` (bila pengurangan melebihi stok fisik).
+- `GET /admin/products/:id/recipe` → daftar item resep produk (`404 PRODUCT_NOT_FOUND`).
+- `PUT /admin/products/:id/recipe` `{items:[{ingredient_id, quantity_required >0}]}` → ganti resep atomik (`404 PRODUCT_NOT_FOUND` / `404 INGREDIENT_NOT_FOUND`, `400 VALIDATION_ERROR` bila bahan duplikat).
 
-#### Keuangan
-- `GET /admin/expenses?month=YYYY-MM&include_voided=true|false` — daftar pengeluaran, default hanya baris aktif; maksimum 500.
-- `POST /admin/expenses` — body `{expense_date: YYYY-MM-DD, category: raw_material|packaging|operational|transport|marketing|other, amount: integer ≥1, vendor: string, description: string, evidence_url: https URL atau path /...}`. Respons `201` dengan data pengeluaran.
-- `POST /admin/expenses/:id/void` — body `{reason: string 3–500}`; membatalkan secara audit-preserving, bukan menghapus. Duplikat → `409 EXPENSE_ALREADY_VOID`.
-- `GET /admin/accounting/summary?month=YYYY-MM` — ringkasan `{revenue,cogs,gross_profit,opex,net_profit,contribution_margin,break_even_nominal,paid_order_count,expense_count}`. `contribution_margin` berupa rasio, bukan persen.
+#### Pesanan
+- `GET /admin/orders?status=` (default `pending_payment`; allowed: `pending_payment|paid|underpaid|expired|failed|cancelled|preparing|ready|done`, selain itu `400 INVALID_STATUS`). Mengembalikan `{id, unique_code, total_amount, paid_amount, status, delivery_method, delivery_fee, created_at, customer_name, paid_at, queue_date, queue_no}` (tanpa alamat/nomor HP/koordinat). Maks 200.
+- `GET /admin/orders/:code` → detail lengkap order (`customer_name`, `customer_phone`, `delivery_address`, `delivery_lat/lng`, `delivery_fee`, `delivery_receipt_url`, `cancel_reason`, `paid_at`, `queue_date`, `queue_no`) + `items[]` + `settle_info: {sisa, anak_lunas, bisa} | null`.
+- `POST /admin/orders/:code/advance` — maju-ketat `paid→preparing→ready→done`; lompat/mundur/tak dikenal → `409 INVALID_TRANSITION`.
+- `POST /admin/orders/:code/cancel` `{reason (3–200)}` — batalkan order dari `pending_payment|underpaid|paid|preparing|ready` → `cancelled`, melepas/rollback reservasi stok & catat audit `cancel_order`; status `done`/`cancelled`/`expired`/`failed` → `409 INVALID_TRANSITION`.
+- `POST /admin/orders/:code/mark-paid` `{paid_amount ≥1}` — hanya dari `pending_payment`; kurang → `underpaid`, cukup/lebih → `paid` (menerbitkan `queue_date`/`queue_no`, konsumsi stok, catat revenue & COGS). Idempoten (klik ganda = 1 transisi). Respons `{paid,changed,status}`.
+- `POST /admin/orders/:code/settle-parent` — lunaskan parent `underpaid` manual; syarat anak lunas menutup sisa, selain itu `409 INVALID_SETTLE`.
+- `POST /admin/orders/:code/delivery-fee` `{delivery_fee: 0..10_000_000, delivery_receipt_url?}` — simpan ongkir tunai + URL bukti untuk order `delivery` (`pickup` → `409 INVALID_FEE`).
+
+#### Keuangan *(Stage 3 — branch `b9a25e1`, belum ada di baseline produksi `a8370de`)*
+- `GET /admin/expenses?month=YYYY-MM&include_voided=true|false` — daftar pengeluaran (`month` invalid → `400 INVALID_MONTH`), default hanya baris aktif; maksimum 500.
+- `POST /admin/expenses` — body `{expense_date: YYYY-MM-DD, category: raw_material|packaging|operational|transport|marketing|other, amount: integer ≥1, vendor: string, description: string, evidence_url: https://... atau /...}`. Respons **`201`** dengan data pengeluaran.
+- `POST /admin/expenses/:id/void` — body `{reason: string 3–500}`; membatalkan secara audit-preserving, bukan menghapus (`404 EXPENSE_NOT_FOUND`). Duplikat → `409 EXPENSE_ALREADY_VOID`.
+- `GET /admin/accounting/summary?month=YYYY-MM` — wajib `month` valid (`400 INVALID_MONTH`); ringkasan `{revenue,cogs,gross_profit,opex,net_profit,contribution_margin,break_even_nominal,paid_order_count,expense_count}`. `contribution_margin` berupa rasio, bukan persen.
 - `GET /admin/accounting/export?month=YYYY-MM` — CSV harian dengan kolom `date,revenue,cogs,gross_profit,opex,net_profit,paid_order_count,expense_count`; read-only, tetap memerlukan sesi admin.
 - Revenue dicatat satu kali pada parent order ekonomi setelah settlement; child top-up tidak membuat revenue kedua. Revenue, COGS, perubahan status, dan audit payment berada dalam satu transaksi.
 
@@ -187,16 +197,17 @@ Kebutuhan: `diet|muscle|diabetes|allergy_free|low_sugar`.
 
 | HTTP | `code` | Kapan |
 |---|---|---|
-| 200 | — | semua sukses (tidak ada 201/204) |
-| 400 | `VALIDATION_ERROR` | zod gagal (query/body/param) |
-| 400 | `INVALID_SCHEDULE` / `INVALID_ADDRESS` / `INVALID_STATUS` / `INVALID_NEED` | aturan order/filter/need |
+| 200 | — | sukses default (`DELETE` mengembalikan `{removed:true}`, tanpa `204`) |
+| 201 | — | create bahan (`POST /admin/ingredients`) & pengeluaran (`POST /admin/expenses`) |
+| 400 | `VALIDATION_ERROR` | zod/query/body/param gagal |
+| 400 | `INVALID_SCHEDULE` / `INVALID_ADDRESS` / `INVALID_CONTACT` / `INVALID_STATUS` / `INVALID_NEED` / `INVALID_MONTH` | aturan checkout/filter/need/bulan |
 | 400 | `NO_CART` / `CART_EMPTY` / `INVALID_AMOUNT` | generate-code |
-| 401 | `UNAUTH` / `INVALID_CREDS` | belum login / kredensial salah |
-| 403 | `INTERNAL_ONLY` / `CSRF_*` | kunci internal / CSRF-Origin |
-| 404 | `NOT_FOUND` | route tak dikenal; `thanks`/`mine` lintas-sesi |
-| 404 | `ORDER_NOT_FOUND` / `PRODUCT_NOT_FOUND` / `CART_ITEM_NOT_FOUND` / `POST_NOT_FOUND` | data tak ada atau bukan milik sesi |
-| 409 | `INVALID_TOPUP` / `INVALID_TRANSITION` / `INVALID_SETTLE` | top-up / advance / settle ilegal |
-| 429 | `LOCKED` / `RATE_LIMITED` | login terkunci / rate-limit |
+| 401 | `UNAUTH` / `INVALID_CREDS` | belum login / kredensial salah atau login terkunci |
+| 403 | `INTERNAL_ONLY` / `CSRF_ORIGIN` / `CSRF_TOKEN` / `TURNSTILE_FAILED` | kunci internal / CSRF-Origin / honeypot-Turnstile |
+| 404 | `NOT_FOUND` | route tak dikenal; `thanks` lintas-sesi |
+| 404 | `ORDER_NOT_FOUND` / `PRODUCT_NOT_FOUND` / `CART_ITEM_NOT_FOUND` / `POST_NOT_FOUND` / `INGREDIENT_NOT_FOUND` / `EXPENSE_NOT_FOUND` | data tak ada atau bukan milik sesi |
+| 409 | `INVALID_TOPUP` / `INVALID_TRANSITION` / `INVALID_SETTLE` / `INVALID_FEE` / `RECIPE_NOT_FOUND` / `INSUFFICIENT_STOCK` / `IDEMPOTENT_RETRY` / `EXPENSE_ALREADY_VOID` | top-up / status / settle / ongkir / stok / idempotency / void ganda |
+| 429 | `RATE_LIMITED` | rate-limit tier IP atau throttle `generate-code` |
 | 500 | `INTERNAL` / `CODE_COLLISION` | kesalahan server / tabrakan kode |
 
 ---
@@ -212,20 +223,22 @@ curl "http://localhost:3000/api/v1/products?category=cat_food&tag=high-protein"
 ```bash
 curl -c jar -X POST "http://localhost:3000/api/v1/cart/add" \
   -H "Content-Type: application/json" \
-  -d '{"product_id":"samp_001","quantity":2}'
+  -d '{"product_id":"prod_pb_bar","quantity":2}'
 ```
 
-### Buat pesanan terjadwal (pakai cookie jar)
+### Simpan pilihan checkout (terjadwal / delivery)
 ```bash
-curl -b jar -X POST "http://localhost:3000/api/v1/orders" \
+curl -b jar -X POST "http://localhost:3000/api/v1/cart/checkout" \
   -H "Content-Type: application/json" \
-  -d '{"items":[{"product_id":"samp_001","quantity":1}],"mode":"scheduled","scheduled_at":"2026-12-01T10:00:00+07:00","delivery_method":"pickup"}'
+  -d '{"mode":"scheduled","scheduled_at":"2026-12-10T10:00:00+07:00","delivery_method":"pickup","customer_name":"Rina","customer_phone":"081234567890"}'
 ```
 
 ### Generate kode QRIS + thanks
 ```bash
 curl -b jar -X POST "http://localhost:3000/api/v1/orders/generate-code" \
-  -H "Content-Type: application/json" -d '{"donation_consent":false}'
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: 11111111-1111-4111-8111-111111111111" \
+  -d '{"donation_consent":false,"turnstile_token":"<token>"}'
 curl -b jar "http://localhost:3000/api/v1/thanks?ref=ORD-…"
 ```
 

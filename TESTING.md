@@ -23,14 +23,14 @@ Prinsip utama:
 - **Tujuan**: Memverifikasi komponen React bekerja dengan benar dalam isolasi.
 - **Alat**: `Vitest` + `React Testing Library` + `jsdom` (lihat `frontend/vitest.config.ts`: `pool singleFork` + `isolate:false` karena import modul lambat di Windows).
 - **Target Coverage**: `>= 70%` baris (`line coverage`) untuk semua komponen utama; `>= 50%` untuk pages (minimal satu tes per halaman).
-- **File**: `frontend/src/services/api.test.ts`, `frontend/src/components/*.test.tsx`, `frontend/src/pages/*.test.tsx`.
+- **File**: `frontend/src/services/api.test.ts`, `frontend/src/components/*.test.tsx`, `frontend/src/pages/*.test.tsx`, dll. (total **33 file test**).
 
 ### 2.2 Unit Test (Backend)
 
 - **Tujuan**: Memverifikasi route, service, dan repo bekerja dengan benar (via `app.request`, tanpa server hidup).
 - **Alat**: `node --test` + `tsx` (`node --import tsx --test "tests/*.test.ts"`).
 - **Target Coverage**: `>= 80%` fungsi untuk semua route utama; `>= 70%` untuk repo.
-- **File**: `backend/tests/*.test.ts` (`menu`, `cart`, `orders`, `payment`, `security`, `cors`, `migrations`, `admin`).
+- **File**: `backend/tests/*.test.ts` (total **30 file test**: `admin`, `cart`, `orders`, `qris`, `inventory*`, `accounting*`, `security*`, `cors`, `migrations`, `e2e*`, dll.).
 
 ### 2.3 Integration Test (Database)
 
@@ -73,58 +73,62 @@ test('instant order sampai paid via mark-paid admin', async ({ page, request }) 
 | `GET /products/:id` unknown / nonaktif | 404 `PRODUCT_NOT_FOUND` |
 | `GET /categories` | 200 array `{id,name,description}` terurut nama |
 
-### 3.2 Cart (`routes/cart.ts`, cookie `cart_id` httpOnly/SameSite)
+### 3.2 Cart (`routes/cart.ts`, cookie `cart_id` HttpOnly/`SameSite=None; Secure` + `x-cart-id`)
 
 | Kasus | Ekspektasi |
 |---|---|
-| `POST /cart/add` valid → `Set-Cookie cart_id` | 200 item; request berikut kirim cookie → `GET /cart` berisi item |
+| `POST /cart/add` valid → `Set-Cookie cart_id` | 200 item (+ `cart_id`); request berikut kirim cookie/`x-cart-id` → `GET /cart` berisi item |
 | `quantity` 0 / negatif / >10 | 400 (Review Focus) |
 | `product_id` unknown / nonaktif | 404 `PRODUCT_NOT_FOUND` |
 | `PUT /cart/items/:id` qty + note | 200 berubah; unknown → 404 |
 | `DELETE /cart/items/:id` | 200 `{removed:true}`; unknown → 404 |
 | `POST /cart/checkout` instant + `scheduled_at` terisi | 400 `INVALID_SCHEDULE` |
-| scheduled < 24 jam | 400 `INVALID_SCHEDULE` |
-| delivery tanpa address valid | 400 `INVALID_ADDRESS`; pickup + address → 400 |
+| scheduled ≤ sekarang | 400 `INVALID_SCHEDULE` |
+| delivery tanpa address valid | 400 `INVALID_ADDRESS`; pickup + address → 400; kontak invalid → 400 `INVALID_CONTACT` |
 | Tanpa cookie | cart baru kosong `[]`, bukan error |
 
 ### 3.3 Orders (`routes/orders.ts`, `x-internal-key` fail-closed)
 
 | Kasus | Ekspektasi |
 |---|---|
-| `POST /orders` valid | 200, `order_id` format `HP-YYMMDD-NNNN`, `total` dari harga DB (abaikan input klien), status `pending_payment` |
-| `items` kosong / qty ilegal | 400 |
+| `POST /orders` legacy | Dihapus; jalur buat order hanya lewat `POST /orders/generate-code` |
+| `GET /orders/mine` tanpa sesi | 200 `[]` (dengan sesi: daftar order sesi; filter `status` invalid → 400 `INVALID_STATUS`) |
 | Tanpa/keliru `x-internal-key` di `PUT .../status` | 403 `INTERNAL_ONLY` (termasuk saat env unset) |
 | Transisi dari non-pending | idempoten, tetap (200, tanpa audit baru) |
-| `GET /orders/:id` unknown | 404 `ORDER_NOT_FOUND` |
+| `GET /orders/:id` unknown / sesi lain | 404 `ORDER_NOT_FOUND` |
 
-### 3.4 QRIS (`routes/admin.ts` + thanks — gantikan payment iPaymu yang dicabut)
+### 3.4 QRIS (`routes/qris.ts` + `routes/admin.ts` + thanks)
 
 | Kasus | Ekspektasi |
 |---|---|
-| `POST /admin/orders/generate-code` tanpa session | 401 (bukan 404) |
-| Login salah 5× | 429 terkunci (tanpa bocorkan user valid) |
-| `buyer_name` kosong / `amount` ≤ 0 | 400, tanpa baris rusak |
+| `POST /orders/generate-code` tanpa Turnstile / honeypot terisi | 403 `TURNSTILE_FAILED` |
+| `POST /orders/generate-code` tanpa `cart_id` / cart kosong | 400 `NO_CART` / `400 CART_EMPTY` |
+| `POST /orders/generate-code` dengan `Idempotency-Key` sama | replay respons 200 (atau `409 IDEMPOTENT_RETRY` bila sedang proses) |
+| `POST /orders/generate-code` throttle (>3 pending/sesi, <30s, atau batas global) | 429 `RATE_LIMITED` |
+| Login salah ≥5× (atau saat terkunci) | `401 INVALID_CREDS` seragam (anti-oracle) |
 | `unique_code` 128-bit + cek UNIQUE + retry | unik, tak tertebak |
-| Double mark-paid | sekali catat audit |
-| `GET thanks?ref=` sesi lain | 404 seragam (ADR-0001); sesi pemilik 200 |
-| `qr_url` dari input klien | diabaikan (hanya env) |
-| Nominal dari klien | diabaikan (otoritatif server) |
+| Double mark-paid | sekali catat audit, ledger & konsumsi stok |
+| `GET thanks?ref=` sesi lain | 404 `NOT_FOUND` seragam (ADR-0001); sesi pemilik 200 |
+| `qr_url` / nominal dari input klien | diabaikan (env & kalkulasi server otoritatif) |
 
 ### 3.5 Security middleware (`middleware/security.ts`)
 
 | Kasus | Ekspektasi |
 |---|---|
-| Tier GET60/POST20/PUT-DELETE10 | 61st GET / 21st POST / 11th PUT → 429 `RATE_LIMITED`; bucket per method+IP |
+| Tier `GET 120 / POST 20 / PUT 10 / DELETE 10` | 121st GET / 21st POST / 11th PUT/DELETE → 429 `RATE_LIMITED`; bucket per method+IP |
+| `X-Forwarded-For` di luar `development`/`test` | diabaikan kecuali `TRUST_PROXY=true` |
+| `assertInternalKeyConfig()` di luar `development` | throw fail-fast saat `INTERNAL_KEY` kosong atau `dev-internal-key` |
 | CORS origin dev | `access-control-allow-credentials: true` + origin eksak |
 | Route hilang | 404 `NOT_FOUND` bentuk `ApiError` |
-| Exception tak terduga | 500 `INTERNAL` tanpa stack trace |
+| Exception tak terduga | 500 `INTERNAL` tanpa stack trace (kecuali header `x-debug-key` cocok) |
 | `PORT` NaN/negatif | throw fail-fast saat boot |
 
-### 3.6 Inventory & Recipe — Stage 2A/2B
+### 3.6 Inventory & Recipe — Stage 2A/2B (`b9a25e1`)
 
 | Area | Kasus | Ekspektasi |
 |---|---|---|
 | Admin auth | `GET /admin/ingredients` tanpa sesi | 401 `UNAUTH` |
+| Ingredient create | input valid | 201 dengan data bahan |
 | Ingredient validation | unit/angka tidak valid | 400 `VALIDATION_ERROR` |
 | Stock adjustment | `qty_add = 0` | 400 `VALIDATION_ERROR` |
 | Stock adjustment | pengurangan melebihi stok fisik | 409 `INSUFFICIENT_STOCK`; stok tidak berubah |
@@ -132,16 +136,16 @@ test('instant order sampai paid via mark-paid admin', async ({ page, request }) 
 | Recipe validation | ingredient ID tidak ada | 404 `INGREDIENT_NOT_FOUND`; resep lama tetap |
 | Recipe validation | ingredient ID duplikat | 400 `VALIDATION_ERROR`; resep lama tetap |
 | Recipe update | daftar valid | 200; replace atomik; audit tercatat |
-| Checkout reservation | resep kosong / stok kurang | 409; tidak ada order/reservation parsial |
+| Checkout reservation | resep kosong / stok kurang | 409 (`RECIPE_NOT_FOUND` / `INSUFFICIENT_STOCK`); tidak ada order/reservation parsial |
 | Checkout reservation | stok cukup | 200; `reserved_qty` naik; mutation `reserve_order` tercatat |
 | Paid transition | `pending_payment → paid` | stok fisik + reserved turun sekali; `out_order` idempoten |
 | Expiry/failure | order basi atau gagal | reserved kembali; stok fisik tetap |
-| Admin cancellation | order dibatalkan | status, release/rollback, audit satu transaksi |
+| Admin cancellation | order dibatalkan (`POST /admin/orders/:code/cancel`) | status, release/rollback, audit satu transaksi |
 | Concurrent payment | dua mark-paid bersamaan | tepat satu transisi efektif; stok tidak ganda |
 
-### 3.7 Admin Inventory UI — Stage 2B acceptance matrix
+### 3.7 Admin Inventory UI — Stage 2B (Terimplementasi di `b9a25e1`)
 
-UI belum diimplementasikan. Ini exit criteria saat tab Stok/Resep ditambahkan ke `AdminPage`:
+Tab Stok dan Resep sudah terimplementasi di `AdminPage` dan diuji di `AdminPage.test.tsx`:
 
 | State / interaction | Ekspektasi |
 |---|---|
@@ -155,7 +159,7 @@ UI belum diimplementasikan. Ini exit criteria saat tab Stok/Resep ditambahkan ke
 | Session expiry | 401 kembali ke form login, bukan error loop |
 | Responsive/a11y | tanpa overflow; focus-visible; `aria-live` error/success |
 
-### 3.8 Accounting backend — Stage 3
+### 3.8 Accounting backend — Stage 3 (`b9a25e1`)
 
 | Area | Kasus | Ekspektasi |
 |---|---|---|
@@ -163,9 +167,18 @@ UI belum diimplementasikan. Ini exit criteria saat tab Stok/Resep ditambahkan ke
 | Paid ledger | mark-paid/settlement retry | satu revenue + satu COGS per order |
 | Revenue | overpayment | revenue memakai `total_amount`, bukan `paid_amount` |
 | Expense input | tanggal, nominal, kategori, URL invalid | 400 `VALIDATION_ERROR` |
-| Expense lifecycle | create → void → void ulang | row tetap ada; summary mengecualikan; second void 409 |
-| Summary | month half-open | revenue, COGS, Opex, profit, BEP tepat |
+| Expense lifecycle | create (201) → void (200) → void ulang | row tetap ada; summary mengecualikan; second void 409 |
+| Summary | month half-open | revenue, COGS, Opex, profit, BEP tepat (month invalid → 400 `INVALID_MONTH`) |
 | CSV | header, escaping, disposition | Excel/Sheets-compatible `text/csv` |
+
+### 3.9 Stage 4 Security Hardening (`b9a25e1`)
+
+| Area | Kasus | Ekspektasi |
+|---|---|---|
+| `adminLogin` lockout | akun terkunci | tetap kembalikan `401 INVALID_CREDS` (tanpa bocor `429 LOCKED`) |
+| `clientIp()` | header `X-Forwarded-For` | diabaikan di production kecuali `TRUST_PROXY=true` |
+| `assertInternalKeyConfig()` | boot non-dev | lempar error bila `INTERNAL_KEY` kosong atau `dev-internal-key` |
+| `RATE_LIMIT_STORE=memory` | tanpa Redis / paksa memori | fallback ke `memRateCount` sesuai tier |
 
 ---
 
@@ -288,7 +301,7 @@ npm run migrate                    # runner terkunci (idempoten, 2× aman)
 
 ### 7.4 Gotcha lingkungan (wajib dibaca sebelum debug)
 
-- **Backend tanpa dotenv**: `DATABASE_URL`/`INTERNAL_KEY`/dsb hanya dari env shell ambient (`tsx` tidak memuat `.env`). Shell mewarisi URL salah (insiden proyek `delta`) → login massal 500. Perbaiki permanen via env User OS + buka ulang terminal; jangan `set` per-perintah.
+- **Backend tanpa dotenv**: `backend/src/index.ts` memuat `backend/.env` saat boot via `loadDotenvOverride()`, tetapi `npm test` (`tsx`) hanya membaca env shell ambient. Shell yang mewarisi URL salah → test bisa gagal.
 - **Runner `scripts/run-tests.js`**: tiap file test proses terpisah (isolasi singleton Redis); Redis di-flush **sekali** di awal (`rl:*`). Rate-limit POST 20/IP/60 dtk dibagi seluruh suite → test yang `POST` wajib header `x-forwarded-for` unik per test, kalau tidak 429 palsu baik standalone maupun full-suite.
 - **Checksum migrasi = byte file**: CRLF Windows merusak checksum (insiden 011–013). File `*.sql` wajib LF (`.gitattributes`); jangan edit migrasi applied — tulis migrasi baru.
 - **Frontend Vitest di mesin agent**: pool forks bisa timeout/OOM — bukti hijau frontend sah dari mesin dev atau CI. `singleFork` + `isolate:false`; timeout ≥300 dtk per perintah berat, jangan paralel.

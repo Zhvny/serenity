@@ -1,8 +1,10 @@
 # DESIGN.md — UI/UX Lengkap
 
-Aplikasi **Serenity** (Healthy Pre-Order) — bahasa desain **terinspirasi Supabase**: kanvas putih bersih, teks near-black, dan **satu-satunya warna chromatic adalah emerald** (`#3ecf8e`) sebagai CTA utama. Minimal chrome, hierarki greyscale, sudut membulat (6px tombol / 12px kartu), tanpa gradien atmosferik. Font: **Inter** (display weight 500 + body 400), mono sistem untuk kode. Logo `Serenity` (ink, weight 500, aksen titik emerald).
+> **Status (`b9a25e1`):** Sistem visual **aktif di browser** adalah **pixel-bakery** (§17, `main.tsx`: `@fontsource/pixelify-sans` → `fonts.css` → `index.css` → `App` → `theme-pixel.css` → 5 `theme-bakery-*.css`). §1–§16 di bawah disimpan sebagai riwayat fondasi token & kontrak layout awal (termasuk tambahan Stage 2B & Stage 3 di §1.1–§1.2 serta `/faq` dan guard `VITE_INCLUDE_ADMIN`).
 
-Prinsip: putih adalah desain; emerald tampil hemat (satu tombol hijau terisi per viewport); produk (kartu menu + QR pembayaran) jadi elemen visual utama, bukan dekorasi.
+Aplikasi **Serenity** (Healthy Pre-Order) — fondasi awal terinspirasi Supabase (kanvas putih, emerald `#3ecf8e`, Inter) yang kemudian di-override oleh tema **pixel-bakery** (kanvas `#fbf1dc` / dark `#241a2b`, primer `#93c572`, ink `#3b2a24`, Pixelify Sans + Jersey 15 + Silkscreen).
+
+Prinsip: hirarki bersih, aksen hijau terukur, produk (kartu menu + QR pembayaran) jadi elemen visual utama.
 
 ---
 
@@ -205,8 +207,9 @@ Semua tombol `min-height: 36px` (tap target), radius `--r-sm` 6px, `button-md` (
 - `/status/:code` — Status Tracking
 - `/riwayat` — Riwayat pesanan sesi
 - `/funfact` — FunFact & News
+- `/faq` — Pertanyaan umum (FAQ)
 - `/posts/:id` — Detail post
-- `/admin` — Admin (login session + kelola item + mark-paid)
+- `/admin` — Admin (login session + kelola item + mark-paid + stok/resep + keuangan; dibundel hanya bila `VITE_INCLUDE_ADMIN !== "false"`)
 - `*` — Not Found (404 seragam)
 
 Routing berbahasa Inggris (sinkron `App.tsx`). Header tetap, tanpa sidebar.
@@ -300,7 +303,7 @@ Fokus produk dipertegas: **healthy sweet desserts & drinks** (brand tetap "Seren
 4. **DEVIASI — Alамат pengiriman = peta interaktif (Leaflet + OpenStreetMap):**
    - **Dependency baru `leaflet` + `@types/leaflet` DIIZINKAN** (sebelumnya "no new deps"). Alasan: UX pin lokasi butuh map; Leaflet+OSM gratis tanpa API key. Di-code-split (dynamic import) → chunk terpisah ~43 kB gzip, hanya dimuat saat metode "delivery".
    - **PII LOKASI**: komponen `LocationPicker` mengambil koordinat (geolocation browser "Gunakan lokasi saya" / ketuk-geser pin) + reverse-geocode Nominatim (OSM) untuk teks alamat. Koordinat disimpan `orders.delivery_lat/lng` (migrasi 008, `numeric(9,6)`, nullable). Perlakuan PII: tulis-saja (tak dikembalikan di GET publik), retensi/hapus mengikuti `delivery_address`.
-   - **Catatan integrasi**: `cart/checkout` kini menerima `delivery_lat/lng` (zod, echo). Jalur order QRIS aktual dibuat di `generate-code` (dari cart) yang **belum** mem-persist koordinat ke row order — gap ini dicatat sebagai utang (perlu meneruskan koordinat ke generate-code atau endpoint simpan-alamat terpisah). `createOrder` (POST /orders) sudah menyimpan `session_id`; penyimpanan lat/lng penuh menyusul.
+   - **Catatan integrasi**: `cart/checkout` menyimpan `delivery_lat/lng` ke `carts.checkout_choice` (migrasi 025), dan `POST /orders/generate-code` mem-persist koordinat beserta kontak dan metode kirim langsung ke baris `orders` (PII tulis-saja di publik, tampil hanya di detail admin). `POST /orders` legacy telah dihapus.
    - **Test**: Leaflet di-import dinamis + init peta dilewati di lingkungan test (`import.meta.env.MODE==="test"`), plus alias `leaflet`→stub di `vitest.config.ts`, agar jsdom tak memuat pustaka berat (OOM) — peta tak diuji unit, hanya runtime browser.
    - **Pesan galat lokasi (2026-10-17)**: permintaan lokasi tak lagi memaksa akurasi tinggi (`enableHighAccuracy: false`) — desktop tanpa GPS gagal bila akurasi tinggi diminta, sedangkan hasil kasar (IP/WiFi) sudah ditangani `shop.map.coarse`. Pesan `role="alert"` kini dibedakan per kode error: `shop.map.geoDenied` (izin situs ditolak), `shop.map.geoUnavailable` (layanan lokasi mati/tak tersedia), `shop.map.geoTimeout` (waktu habis); `shop.map.geoerror` tetap sebagai fallback. Verifikasi runtime browser 5 skenario (sukses + 3 kode error + tanpa provider).
    - **Kepatuhan Tile Usage Policy OSM (2026-10-17)**: peta 403 "Access Blocked" di live karena `globalHeaders` SWA memasang `Referrer-Policy: no-referrer` — kebijakan OSM melarang Referrer-Policy restriktif (`referer-stripping`) dan memblokir tanpa pemberitahuan. Kini `strict-origin-when-cross-origin` (permintaan lintas-situs hanya membawa origin, tanpa path/query — sama dengan default browser). URL tile jadi host polos `https://tile.openstreetmap.org/{z}/{x}/{y}.png` (tanpa `{s}`; subdomain lain "may be withdrawn without notice") + atribusi `© OpenStreetMap contributors` bertaut ke `openstreetmap.org/copyright`. Provider tidak di-hard-code di luar komponen (belum ada knob env — sengaja, tambahkan bila perlu ganti provider tanpa ubah kode).

@@ -15,6 +15,9 @@ Format berdasarkan [Keep a Changelog](https://keepachangelog.com/en/1.0.0/):
 
 ## [Unreleased]
 
+### Changed
+- Menyelaraskan dokumentasi root (`README*.md`, `API.md`, `DATABASE.md`, `SPEC.md`, `ARCHITECTURE.md`, `DEPLOYMENT.md`, `INSTALLATION.md`, `DESIGN.md`, `TESTING.md`, `PRD.md`, `ROADMAP.md`, `CONTRIBUTING.md`, `SOP_OPERASIONAL.md`, `AGENTS.md`, dan `docs/env-reference.md`) dengan runtime `feature/stage-2-3-hardening` (`b9a25e1`) serta batas rilis produksi `a8370de`.
+
 ### Security
 - Memperbarui `@hono/node-server` ke `2.1.11`; `npm audit` backend dan frontend bersih.
 - Backend kini menolak `INTERNAL_KEY` kosong/default di luar development dan memberi warning eksplisit saat development lokal.

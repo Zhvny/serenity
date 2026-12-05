@@ -12,18 +12,18 @@ Healthy food ordering and pre-order app; mains, healthy desserts, and healthy dr
 
 ## Key Features
 
-- **Menu** - responsive 1→2→3 column grid + category/tag filters, skeleton loading, empty/error states.
-- **Product detail** - nutrition (calories, protein, carbs, fat, fiber, sugar) + allergens (peanut, milk, gluten, egg, seafood, soy).
-- **Cart** - portions, notes, Instant/Scheduled mode, pickup/delivery (map-based address).
-- **QRIS checkout** - unique code + exact nominal + QR, status polling; `/thanks` and `/status/:code` pages are session-bound (ADR-0001).
-- **Admin** - session login (lockout + audit), product management, pending list, Mark Paid (`paid_amount`), fulfillment `paid → preparing → ready → done`.
-- **Security** - session/CSRF/rate-limit/audit log; write-only PII + 30-day TTL.
+- **Landing & Personalization** - pixel-bakery hero, Recommendations (need preferences + best-sellers), Reading picks (`/funfact`, `/posts/:id`), and `/faq`.
+- **Menu & Product detail** - responsive 1→2→3 column grid + category/tag filters, nutrition (calories, protein, carbs, fat, fiber, sugar) + allergens (peanut, milk, gluten, egg, seafood, soy), bilingual ID/EN.
+- **Cart** - portions, notes, Instant/Scheduled mode, pickup/delivery (map-based address via Leaflet/OSM), and optional contact details.
+- **QRIS checkout** - Cloudflare Turnstile + honeypot + idempotency key, unique code + exact nominal + QR, status polling; `/thanks`, `/status/:code`, and `/riwayat` are session-bound (ADR-0001).
+- **Admin** - session login (lockout + audit), product management, pending list/delivery fee/cancellation, Mark Paid (`paid_amount`), fulfillment `paid → preparing → ready → done`. On branch `feature/stage-2-3-hardening` (`b9a25e1`), includes **Stock/Recipe** (Stage 2) and **Finance** (Stage 3) tabs (not yet deployed to production baseline `a8370de`).
+- **Security** - session/CSRF/rate-limit/audit log; write-only PII + 30-day TTL; fail-fast `INTERNAL_KEY` check outside development.
 
 ## Tech Stack
 
 | Layer | Technology |
 |---|---|
-| Frontend | [Vite](https://vite.dev) 8 + [React](https://react.dev) 19 + React Compiler, react-router, native fetch, CSS tokens (`DESIGN.md`), npm |
+| Frontend | [Vite](https://vite.dev) 8 + [React](https://react.dev) 19 + React Compiler, react-router, native fetch, pixel-bakery CSS tokens (`DESIGN.md`), npm |
 | Backend | Node 22 + [Hono](https://hono.dev) + strict TypeScript, `pg` Pool (parameterized), `zod`, `node --test` |
 | Database | [PostgreSQL](https://www.postgresql.org) 15+ (numbered migrations + lock + checksum) |
 | Payment | Quasi-static QRIS (no gateway) |
@@ -35,22 +35,23 @@ Healthy food ordering and pre-order app; mains, healthy desserts, and healthy dr
 serenity/
 ├── frontend/
 │   ├── src/
-│   │   ├── components/            # Header, FilterBar, ProductCard, Icon, Footer, LocationPicker, ErrorBoundary
-│   │   ├── pages/                 # Menu, Detail, Cart, Checkout, Thanks, Status, Admin, NotFound (+ *.test.tsx)
+│   │   ├── components/            # Header, FilterBar, ProductCard, LandingCard, Icon, Footer, LocationPicker, toggles, ErrorBoundary
+│   │   ├── pages/                 # Landing, Menu, Detail, Cart, Checkout, Thanks, Status, History, FunFact, Faq, PostDetail, Admin, NotFound (+ *.test.tsx)
+│   │   ├── pixel/ & fx/           # ASCII->SVG sprites + sound feedback
+│   │   ├── i18n/                  # ID/EN dictionaries
 │   │   ├── services/api.ts        # fetch wrapper + api.test.ts
-│   │   ├── utils/format.ts        # rupiah etc.
-│   │   └── index.css              # DESIGN.md tokens
+│   │   └── theme-*.css            # pixel-bakery tokens (load order in main.tsx)
 │   └── index.html
 ├── backend/
 │   ├── src/
-│   │   ├── routes/                # menu, cart, orders, qris, admin.ts
-│   │   ├── services/              # menu, cart, orders, adminAuth.ts
-│   │   ├── repos/products.ts      # product queries
+│   │   ├── routes/                # menu, cart, orders, qris, posts, recommend, internal, admin.ts
+│   │   ├── services/              # menu, cart, orders, adminAuth, turnstile, idempotency, inventoryReservations, accounting, contact, recommend
+│   │   ├── repos/                 # products, inventory, accounting
 │   │   ├── db/{pool,redis}.ts     # PG pool + fail-open Redis
 │   │   └── middleware/{csrf,security}.ts
-│   ├── migrations/                # 001–022 (*.sql + *.down.sql) + seed_dev.sql
+│   ├── migrations/                # 001–033 (*.sql + *.down.sql; 001–031 on production a8370de) + seed_*.sql
 │   ├── scripts/migrate.js         # numbered runner + lock + checksum
-│   └── tests/                     # node --test: admin, cart, orders, qris, security, e2e… (≥80% handlers)
+│   └── tests/                     # 30 node --test files (admin, cart, orders, qris, inventory, accounting, security, e2e…)
 ├── infra/                         # azure.sh (provisioning), db-roles.sql (2-role), pii-ttl.sql, restore-test.sh
 ├── .github/workflows/deploy.yml   # CI: lint → verify → acr build → migrate → rollout → SWA
 └── README.md
@@ -60,15 +61,14 @@ Browse the code: [frontend](frontend/) · [backend](backend/) · [infra](infra/)
 
 ## Run (Development)
 
-Prerequisites: Node.js 22+, PostgreSQL 15+, Redis (optional, fail-open rate-limit).
+Prerequisites: Node.js 22+, PostgreSQL 15+, Redis (optional, fail-open rate-limit / `RATE_LIMIT_STORE=memory`).
 
 ```bash
 # Database
 createdb serenity
 
-# Backend (:3000)
+# Backend (:3000) — create backend/.env (see docs/env-reference.md)
 cd backend/
-cp .env.example .env   # fill: DATABASE_URL, QUASI_STATIC_QR_URL, ADMIN_USER, ADMIN_PASS_HASH (salt:hexhash)
 npm ci
 npm run migrate
 psql "$DATABASE_URL" -f migrations/seed_dev.sql   # optional
@@ -80,7 +80,7 @@ npm install
 npm run dev   # VITE_API_URL defaults to http://localhost:3000/api/v1
 ```
 
-Verify: `npm test` (backend `node --test`, frontend Vitest) + `tsc` + lint.
+Verify: `npm test` (30 backend `node --test` files, 33 frontend Vitest files) + `tsc` + lint.
 
 ## License
 
