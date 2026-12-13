@@ -126,7 +126,10 @@ INSERT INTO ingredients (id, name, unit) VALUES
 ON CONFLICT (id) DO NOTHING;
 
 -- Quantities are per saleable unit; samp_004 stays inactive pending production testing.
-INSERT INTO recipe_items (product_id, ingredient_id, quantity_required) VALUES
+-- Guard: fresh DB may not have seed sample products yet (CI migrates before seed).
+INSERT INTO recipe_items (product_id, ingredient_id, quantity_required)
+SELECT v.product_id, v.ingredient_id, v.quantity_required
+FROM (VALUES
   ('samp_001', 'ing_olive_oil', 7.5000),
   ('samp_001', 'ing_quinoa', 21.2500),
   ('samp_001', 'ing_chicken_breast', 56.7500),
@@ -178,6 +181,8 @@ INSERT INTO recipe_items (product_id, ingredient_id, quantity_required) VALUES
   ('prod_pb_bar', 'ing_dark_choco', 14.1667),
   ('prod_pb_bar', 'ing_salt', 0.0833),
   ('prod_pb_bar', 'ing_wrapper', 1.0000)
+) AS v(product_id, ingredient_id, quantity_required)
+WHERE EXISTS (SELECT 1 FROM products p WHERE p.id = v.product_id)
 ON CONFLICT (product_id, ingredient_id) DO UPDATE
 SET quantity_required = EXCLUDED.quantity_required;
 
