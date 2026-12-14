@@ -81,7 +81,7 @@ describe("inventory admin routes", () => {
 
   it("reads and replaces an existing recipe", async () => {
     const app = createApp(pool);
-    const route = "/api/v1/admin/products/samp_001/recipe";
+    const route = "/api/v1/admin/products/prod_pb_bar/recipe";
     const before = await app.request(route, { headers: { cookie: `admin_session=${session}`, "x-debug-key": "inventory-debug" } });
     assert.equal(before.status, 200);
     const original = (await before.json()) as { data: Array<{ ingredient_id: string; quantity_required: number }> };
@@ -98,8 +98,8 @@ describe("inventory admin routes", () => {
   });
 
   it("rejects duplicate recipe ingredients before replacing", async () => {
-    const route = "/api/v1/admin/products/samp_001/recipe";
-    const before = await pool.query("SELECT ingredient_id, quantity_required FROM recipe_items WHERE product_id = 'samp_001' ORDER BY ingredient_id");
+    const route = "/api/v1/admin/products/prod_pb_bar/recipe";
+    const before = await pool.query("SELECT ingredient_id, quantity_required FROM recipe_items WHERE product_id = 'prod_pb_bar' ORDER BY ingredient_id");
     const ingredient = before.rows[0] as { ingredient_id: string; quantity_required: string };
     const response = await createApp(pool).request(route, {
       method: "PUT",
@@ -108,13 +108,13 @@ describe("inventory admin routes", () => {
     });
     assert.equal(response.status, 400);
     assert.equal(((await response.json()) as { code: string }).code, "VALIDATION_ERROR");
-    const after = await pool.query("SELECT ingredient_id, quantity_required FROM recipe_items WHERE product_id = 'samp_001' ORDER BY ingredient_id");
+    const after = await pool.query("SELECT ingredient_id, quantity_required FROM recipe_items WHERE product_id = 'prod_pb_bar' ORDER BY ingredient_id");
     assert.deepEqual(after.rows, before.rows);
   });
 
   it("rejects unknown recipe ingredient and preserves the current recipe", async () => {
-    const route = "/api/v1/admin/products/samp_001/recipe";
-    const before = await pool.query("SELECT ingredient_id, quantity_required FROM recipe_items WHERE product_id = 'samp_001' ORDER BY ingredient_id");
+    const route = "/api/v1/admin/products/prod_pb_bar/recipe";
+    const before = await pool.query("SELECT ingredient_id, quantity_required FROM recipe_items WHERE product_id = 'prod_pb_bar' ORDER BY ingredient_id");
     const response = await createApp(pool).request(route, {
       method: "PUT",
       headers: { ...headers(), cookie: `admin_session=${session}; csrf_token=inventory-test-token` },
@@ -122,7 +122,7 @@ describe("inventory admin routes", () => {
     });
     assert.equal(response.status, 404);
     assert.equal(((await response.json()) as { code: string }).code, "INGREDIENT_NOT_FOUND");
-    const after = await pool.query("SELECT ingredient_id, quantity_required FROM recipe_items WHERE product_id = 'samp_001' ORDER BY ingredient_id");
+    const after = await pool.query("SELECT ingredient_id, quantity_required FROM recipe_items WHERE product_id = 'prod_pb_bar' ORDER BY ingredient_id");
     assert.deepEqual(after.rows, before.rows);
   });
 });
