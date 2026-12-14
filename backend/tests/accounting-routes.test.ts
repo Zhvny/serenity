@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { randomUUID, scryptSync } from "node:crypto";
 import { createApp } from "../src/app.js";
 import { createPool } from "../src/db/pool.js";
+import { closeRedis } from "../src/db/redis.js";
 
 const pool = createPool();
 const password = "accounting-test-password";
@@ -34,6 +35,7 @@ describe("accounting admin routes", () => {
     await pool.query("DELETE FROM audit_logs WHERE actor = $1", [actor]);
     await pool.query("DELETE FROM admin_sessions WHERE username = $1", [actor]);
     await pool.end();
+    await closeRedis();
   });
 
   it("requires session and validates expense input", async () => {

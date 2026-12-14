@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { scryptSync, randomUUID } from "node:crypto";
 import { createApp } from "../src/app.js";
 import { createPool } from "../src/db/pool.js";
+import { closeRedis } from "../src/db/redis.js";
 
 const pool = createPool();
 const password = "inventory-test-password";
@@ -40,6 +41,7 @@ describe("inventory admin routes", () => {
     await pool.query("DELETE FROM audit_logs WHERE actor = $1", ["inventory-admin"]);
     await pool.query("DELETE FROM admin_sessions WHERE username = $1", ["inventory-admin"]);
     await pool.end();
+    await closeRedis();
   });
 
   it("lists ingredients and rejects invalid stock adjustment", async () => {
